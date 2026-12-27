@@ -15,7 +15,7 @@ BUILD = 0
 
 SETTINGS = Path(os.environ.get("APPDATA", Path.home())) / "MacroLua" / "settings.json"
 PROFILE = dict(path="", jitter=0, pull=0, clicks=0, both=False, free=False)  # isi satu profil
-DEFAULTS = PROFILE | dict(profile="Utama", profiles={}, rules={}, hotkey="f8", sound=True, to_tray=False, typing=False)
+DEFAULTS = PROFILE | dict(profile="Utama", profiles={}, rules={}, hotkey="f8", sound=True, to_tray=False)
 UNITS = dict(jitter="px", pull="px", clicks="klik/dtk")
 TAG = 0x4C5541  # penanda input buatan macro, supaya tidak dikira klik asli
 
@@ -34,9 +34,6 @@ VK |= dict(
     pageup=0x21, pagedown=0x22, left=0x25, up=0x26, right=0x27, down=0x28, printscreen=0x2C, pause=0x13,
     capslock=0x14, numlock=0x90, scrolllock=0x91, numslash=0x6F, numplus=0x6B, numminus=0x6D, numperiod=0x6E)
 KEY_NAME = {v: k for k, v in VK.items()}
-TYPED = set("abcdefghijklmnopqrstuvwxyz0123456789") | {f"num{i}" for i in range(10)} | set(
-    "spacebar minus equal lbracket rbracket backslash semicolon quote tilde comma period slash "
-    "numslash numplus numminus numperiod".split())  # tombol yang menghasilkan teks
 EXTENDED = {VK[k] for k in ("rctrl ralt lgui rgui appkey insert delete home end pageup pagedown "
                             "left up right down printscreen numlock numslash").split()}
 
@@ -113,7 +110,7 @@ python, io, package, require, module, dofile, loadfile, load, loadstring, debug 
 """
 
 
-# Isi awal tombol "Script baru"
+# Isi awal tombol "Buat Script Baru"
 TEMPLATE = """-- Tekan F6 untuk klik kiri satu kali. Ubah sesuai kebutuhan, lalu simpan.
 function OnEvent(event, arg)
   if event == "KEY_PRESSED" and arg == "f6" then
@@ -181,47 +178,6 @@ def foreground():
     k32.QueryFullProcessImageNameW(handle, 0, name, C.byref(size))
     k32.CloseHandle(handle)
     return Path(name.value).name.lower()
-
-
-class Recorder:
-    """Ubah klik, scroll, dan tombol keyboard fisik menjadi script Lua."""
-
-    def __init__(self, typing):
-        self.typing, self.lines, self.held, self.last, self.spot = typing, [], set(), None, None
-
-    def add(self, call, spot=None):
-        if spot and spot != self.spot:
-            self.spot = spot
-            self.lines.append(f"MoveMouseTo({spot[0]}, {spot[1]})")
-        now = time.perf_counter()
-        if self.last:
-            self.lines.append(f"Sleep({round((now - self.last) * 1000)})")
-        self.last = now
-        self.lines.append(call)
-
-    def hold(self, kind, key, down, spot=None):
-        if down:
-            self.held.add((kind, key))
-        elif (kind, key) in self.held:
-            self.held.remove((kind, key))
-        else:
-            return  # ditekan sebelum rekaman dimulai
-        self.add(f"{'Press' if down else 'Release'}{kind}({json.dumps(key)})", spot)
-
-    def key(self, name, down):
-        """Ketikan teks dilewati, supaya password tidak ikut tertulis. Shortcut seperti Ctrl+C tetap direkam."""
-        modifiers = {"ctrl", "alt", "lgui", "rgui"} & {key for _, key in self.held}
-        text = name in TYPED and (not modifiers or modifiers >= {"ctrl", "alt"})  # AltGr = Ctrl+Alt, menghasilkan teks
-        if self.typing or not (down and text):
-            self.hold("Key", name, down)
-
-    def script(self):
-        for kind, key in list(self.held):
-            self.hold(kind, key, False)
-        body = "".join(f"  {line}\n" for line in self.lines)
-        return ("-- Hasil rekaman. Start menjalankannya sekali, lalu macro berhenti sendiri.\n"
-                "local ULANG = 1  -- berapa kali diulang\n\n"
-                f"for i = 1, ULANG do\n{body}  Sleep(500)  -- jeda sebelum ulangan berikutnya\nend\n")
 
 
 def deny(*_):
@@ -386,9 +342,9 @@ def listen(app):
         if msg.message == 0xFF and 0 < u32.GetRawInputData(msg.lParam, 0x10000003, buf, C.byref(size), 24) <= 64:
             kind, _, device = struct.unpack_from("IIQ", buf)
             if kind == 0:
-                flags, data, extra = struct.unpack_from("Hh12xI", buf, 28)
+                flags, extra = struct.unpack_from("H14xI", buf, 28)
                 if flags and device and extra != TAG:  # device 0 = klik dari software lain
-                    on_mouse(app, flags, data)
+                    on_mouse(app, flags)
             else:
                 _, flags, _, code, _, extra = struct.unpack_from("4H2I", buf, 24)
                 on_key(app, code, not flags & 1, device and extra != TAG)
@@ -398,19 +354,14 @@ def listen(app):
             u32.DispatchMessageW(C.byref(msg))
 
 
-def on_mouse(app, flags, data):
-    recorder = app.recorder
+def on_mouse(app, flags):
     for bit, number, event_number in RAW:
         for down in (True, False):
             if flags & (bit if down else bit << 1):
                 (mouse_down.add if down else mouse_down.discard)(number)
-                if recorder and not (down and over_app()):  # klik di jendela app ini tidak ikut direkam
-                    recorder.hold("MouseButton", number, down, cursor())
                 if app.macro and app.macro.is_alive() and (event_number != 1 or app.macro.primary):
                     name = "MOUSE_BUTTON_PRESSED" if down else "MOUSE_BUTTON_RELEASED"
                     app.macro.events.put((name, event_number, "mouse"))
-    if flags & 0x400 and recorder and not over_app():
-        recorder.add(f"MoveMouseWheel({data / 120:g})", cursor())
 
 
 def on_key(app, code, down, human):
@@ -421,7 +372,7 @@ def on_key(app, code, down, human):
         locks[code] ^= 1
     if not human or code not in KEY_NAME:
         return
-    name, recorder = KEY_NAME[code], app.recorder
+    name = KEY_NAME[code]
     if app.capturing:
         if down:
             if name not in ("escape", "enter", "spacebar"):  # ketiganya dipakai untuk mengoperasikan jendela
@@ -430,8 +381,6 @@ def on_key(app, code, down, human):
     elif name == app.hotkey:
         if down:
             app.toggle()
-    elif recorder:
-        recorder.key(name, down)
     elif app.macro and app.macro.is_alive():
         app.macro.events.put(("KEY_PRESSED" if down else "KEY_RELEASED", name, "kb"))
 
@@ -524,14 +473,13 @@ def update(app):
 # Tema: "lua" berarti bulan. Langit di atas menunjukkan status, tanah di bawahnya berisi alat.
 #   Diam     : sabit rendah di cakrawala.
 #   Berjalan : purnama naik, langit terang, dan bintang memudar, seperti malam purnama yang asli.
-#   Merekam  : gerhana merah, langit tetap gelap.
 # Bulan kecil yang sama menjadi pegangan slider dan sakelar: makin penuh berarti makin aktif.
 # Gelap karena app ini dipakai di samping game. MOON hanya untuk yang aktif atau yang perlu ditekan.
 SKY, MOONLIT = "#1C2440", "#33416E"
 GROUND, DEEP = "#141824", "#0E111A"  # tempat alat, latar log
 RAISED, LINE, SHADE = "#2A3146", "#6D79A3", "#414C72"  # tombol biasa, garis slider, sisi gelap bulan
 TEXT, MUTED, MOON, ERROR = "#ECE8DD", "#B4BACB", "#F3D488", "#FF9A8A"
-ECLIPSE, CRATER = "#D8745B", "#5A3C28"  # bulan saat merekam, bayangan kawah
+CRATER = "#5A3C28"  # bayangan kawah bulan
 CRATERS = ((-0.3, -0.35, 0.2), (0.35, 0.05, 0.27), (-0.2, 0.45, 0.14), (0.15, -0.65, 0.1), (-0.68, 0.08, 0.11),
            (0.42, 0.6, 0.1))  # x, y, radius (radius bulan = 1)
 STARS = ((0.57, 11, 0.6), (0.61, 38, 0.9), (0.67, 21, 0.5), (0.72, 9, 0.9), (0.79, 30, 0.6), (0.86, 14, 0.9),
@@ -562,10 +510,10 @@ def image(w, h, paint):
                          + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-def moon(size, t, full=MOON, halo=0):
-    """t = 0 sabit, t = 1 purnama berwarna full. halo = lebar cahaya di luar piringan (radius bulan = 1)."""
+def moon(size, t, halo=0):
+    """t = 0 sabit, t = 1 purnama. halo = lebar cahaya di luar piringan (radius bulan = 1)."""
     mid, r = size / 2, size / 2 / (1 + halo)
-    dark, light = rgb(SHADE), mix(rgb(MUTED), rgb(full), t)
+    dark, light = rgb(SHADE), mix(rgb(MUTED), rgb(MOON), t)
     crater_color = mix(light, rgb(CRATER), 0.18)
     craters = CRATERS if r > 20 else ()  # di ukuran kecil kawah hanya terlihat seperti noda
 
@@ -856,21 +804,20 @@ class Settings(tk.Toplevel):
         self.switches = []
         self.switch(1, "Bunyi saat start dan stop", "sound", gap="8p")
         self.switch(2, "Sembunyikan ke tray saat diminimalkan", "to_tray")
-        self.switch(3, "Rekam juga ketikan huruf dan angka", "typing")
         self.heading = self.text("", font=("Segoe UI Semibold", 12))
-        self.heading.grid(row=4, columnspan=3, sticky="w", pady=("20p", 0))
-        self.switch(5, "Pemicunya klik kiri + kanan, bukan klik kiri saja", "both")
-        self.switch(6, "Klik otomatis jalan terus tanpa ditahan", "free")
+        self.heading.grid(row=3, columnspan=3, sticky="w", pady=("20p", 0))
+        self.switch(4, "Pemicunya klik kiri + kanan, bukan klik kiri saja", "both")
+        self.switch(5, "Klik otomatis jalan terus tanpa ditahan", "free")
         self.text("Ganti profil otomatis", font=("Segoe UI Semibold", 12)).grid(
-            row=7, columnspan=3, sticky="w", pady=("20p", 0))
+            row=6, columnspan=3, sticky="w", pady=("20p", 0))
         self.note = self.text("Profil langsung terpilih saat aplikasinya dibuka.", fg=MUTED)
-        self.note.grid(row=8, columnspan=3, sticky="w")
+        self.note.grid(row=7, columnspan=3, sticky="w")
         self.rules = tk.Frame(self, bg=GROUND)
-        self.rules.grid(row=9, columnspan=3, sticky="ew", pady="4p")
+        self.rules.grid(row=8, columnspan=3, sticky="ew", pady="4p")
         self.rules.columnconfigure(0, weight=1)
         add = Button(self, "200p", self.add_rule)
         add.show("Pasangkan profil ini ke aplikasi")
-        add.grid(row=10, columnspan=3, sticky="w")
+        add.grid(row=9, columnspan=3, sticky="w")
         self.draw_rules()
         self.sync()
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -950,7 +897,7 @@ class App(tk.Tk):
         super().__init__()
         self.withdraw()  # ditampilkan setelah title bar gelap terpasang, supaya tidak berkedip putih
         self.__dict__.update(load_settings())  # semua nama di PROFILE dan DEFAULTS
-        self.macro = self.shown = self.editor = self.settings = self.recorder = self.recorded = self.sink = None
+        self.macro = self.shown = self.editor = self.settings = self.sink = None
         self.capturing = self.hidden = self.reveal = False
         self.saved = self.active = ""  # pengaturan yang sudah tersimpan, exe yang sedang aktif
         self.updating = self.restart = False
@@ -973,7 +920,7 @@ class App(tk.Tk):
         self.headline = self.sky.create_text(px("20p"), px("16p"), anchor="nw", font=("Segoe UI Semibold", 21))
         self.detail = self.sky.create_text(px("21p"), px("50p"), anchor="nw", fill=MUTED, font=("Segoe UI", 10))
         self.main_button = Button(self.sky, "138p", lambda: self.toggle() if self.ready() or self.running()
-                                  or self.recorder else self.choose(), height="38p", radius=22,
+                                  else self.choose(), height="38p", radius=22,
                                   font=("Segoe UI Semibold", 12))
         self.sky.create_window(px("18p"), px("82p"), anchor="nw", window=self.main_button)
         self.profile_button = Button(self.sky, "132p", self.choose_profile)
@@ -989,13 +936,12 @@ class App(tk.Tk):
         self.file_button = Button(tools, "80p", self.choose)
         self.edit_button = Button(tools, "56p", self.edit)
         self.edit_button.show("Edit")
-        new_button = Button(tools, "86p", self.new_script)
-        new_button.show("Script baru")
-        self.record_button = Button(tools, "64p", self.record)
-        for column, button in enumerate((self.file_button, self.edit_button, new_button, self.record_button)):
+        self.drop_button = Button(tools, "56p", self.drop)
+        self.drop_button.show("Lepas")
+        new_button = Button(tools, "118p", self.new_script)
+        new_button.show("Buat Script Baru")
+        for column, button in enumerate((self.file_button, self.edit_button, self.drop_button, new_button)):
             button.grid(row=0, column=column)
-        self.file_button.grid_remove()
-        self.edit_button.grid_remove()
         knobs = tk.Frame(self, bg=GROUND)
         knobs.pack(fill="x", padx="20p", pady=("16p", "14p"))
         # Tarikan itu kecepatan, jadi perlu halus. Getaran di bawah setengah piksel tidak terasa.
@@ -1080,6 +1026,16 @@ class App(tk.Tk):
         except OSError as e:
             self.lines.append(f"Error: {e}")
 
+    def drop(self):
+        """Profil ini tidak memakai script lagi. File-nya tetap ada, dan slider yang menyala tetap jalan."""
+        self.lines.append(f"{Path(self.path).name} dilepas dari profil {self.profile}. File-nya tidak terhapus.")
+        self.path = ""
+        if self.running():
+            if self.ready():
+                self.restart_macro()
+            else:
+                self.macro.stop.set()
+
     def restart_macro(self):
         self.macro.stop.set()
         self.macro.join(1)
@@ -1106,23 +1062,6 @@ class App(tk.Tk):
             return False
         self.select(path)
         return True
-
-    def record(self):
-        if self.recorder:
-            self.recorder = None
-            self.lines.append("Rekaman dibatalkan.")
-        elif self.running():
-            self.lines.append("Stop macro dulu sebelum merekam.")
-        else:
-            self.recorder = Recorder(self.typing)
-            self.lines.append("Merekam semua tombol, termasuk ketikan. Jangan ketik password." if self.typing else
-                              "Merekam klik, scroll, dan shortcut. Huruf dan angka yang diketik tidak direkam.")
-
-    def keep(self, recorded):
-        if not recorded.lines:
-            self.lines.append("Tidak ada yang terekam.")
-        elif not self.create("rekaman.lua", recorded.script()):
-            self.lines.append("Rekaman tidak disimpan.")
 
     def open_settings(self):
         if self.settings:
@@ -1201,7 +1140,7 @@ class App(tk.Tk):
         if exe != self.active:
             self.active = exe
             name = self.rules.get(exe, self.profile)
-            if name != self.profile and not self.recorder:
+            if name != self.profile:
                 self.use(name)
                 self.lines.append(f"{exe}: memakai profil {name}")
         self.after(500, self.tick)
@@ -1240,9 +1179,7 @@ class App(tk.Tk):
             self.lines.append(f"{Path(path).name} dipakai saat Start berikutnya.")
 
     def toggle(self):  # dipanggil juga dari thread listen, jadi jangan sentuh widget di sini
-        if self.recorder:
-            self.recorded, self.recorder = self.recorder, None  # disimpan oleh refresh()
-        elif self.running():
+        if self.running():
             self.macro.stop.set()
         elif self.ready():
             self.macro = Macro(self.path, self.lines.append)
@@ -1250,21 +1187,18 @@ class App(tk.Tk):
         else:
             self.lines.append("Pilih file .lua atau geser salah satu slider dulu.")
 
-    def show(self, running, path, failed, ready, updating, newest, recording, hotkey, profile, both, free):
+    def show(self, running, path, chosen, failed, ready, updating, newest, hotkey, profile, both, free):
         self.update_button.show("Tunggu…" if updating else "Update", MOON if newest[0] > BUILD else GROUND)
-        self.notice["text"] = f"{newest[1]} tersedia" if newest[0] > BUILD else ""
+        fix = "perbaikan " if newest[1] == f"v{VERSION}" else ""  # rilis ulang dengan nama versi yang sama
+        self.notice["text"] = f"{fix}{newest[1]} tersedia" if newest[0] > BUILD else ""
         self.profile_button.show(f"Profil: {profile if len(profile) <= 11 else profile[:10] + '…'}")
-        self.record_button.show("Batal" if recording else "Rekam")
-        self.file_button.show("Ganti file" if self.path else "Pilih .lua")
-        (self.file_button.grid if running or ready else self.file_button.grid_remove)()
-        if self.path:
-            self.edit_button.grid()
+        self.file_button.show("Ganti file" if chosen else "Pilih .lua")
+        for button, visible in ((self.file_button, running or ready), (self.edit_button, chosen),
+                                (self.drop_button, chosen)):
+            (button.grid if visible else button.grid_remove)()
         self.trigger["text"] = (f"Bekerja selama klik kiri{' + kanan' if both else ''} ditahan"
                                 f"{'. Klik otomatis jalan terus.' if free else ''}")
-        if recording:
-            headline, detail = "Sedang merekam", "Pakai mouse dan shortcut seperti biasa"
-            self.main_button.show(f"Selesai ({hotkey.upper()})", MOON)
-        elif running or ready:
+        if running or ready:
             headline = "Macro berjalan" if running else "Berhenti karena error" if failed else "Siap dijalankan"
             name = Path(path).name if path else "Tanpa script"
             detail = name if len(name) <= 40 else f"{name[:24]}…{name[-14:]}"
@@ -1276,34 +1210,33 @@ class App(tk.Tk):
         self.sky.itemconfigure(self.detail, text=detail)
         self.draw_sky()
 
-    def moon_at(self, level, eclipse):  # level 0 (sabit) sampai 4 (purnama)
-        if (level, eclipse) not in self.moons:
-            self.moons[level, eclipse] = moon(self.winfo_pixels("124p"), level / 4, ECLIPSE if eclipse else MOON, 0.35)
-        return self.moons[level, eclipse]
+    def moon_at(self, level):  # level 0 (sabit) sampai 4 (purnama)
+        if level not in self.moons:
+            self.moons[level] = moon(self.winfo_pixels("124p"), level / 4, 0.35)
+        return self.moons[level]
 
     def prepare(self, level=1):  # fase lain digambar setelah jendela tampil, supaya app cepat terbuka
-        self.moon_at(level, False)
+        self.moon_at(level)
         if level < 4:
             self.after(50, self.prepare, level + 1)
 
     def draw_sky(self):
         t, width, pt = self.step / STEPS, self.sky.winfo_width(), self.winfo_fpixels("1p")
-        eclipse = bool(self.recorder)
-        sky = mix(rgb(SKY), rgb(MOONLIT), 0 if eclipse else t)
+        sky = mix(rgb(SKY), rgb(MOONLIT), t)
         color = "#%02x%02x%02x" % sky
         self.sky["bg"] = self.main_button["bg"] = self.profile_button["bg"] = color
-        star = "#%02x%02x%02x" % mix(rgb(MUTED), sky, 0 if eclipse else t)
+        star = "#%02x%02x%02x" % mix(rgb(MUTED), sky, t)
         for item, (x, y, r) in zip(self.stars, STARS):
             self.sky.coords(item, x * width - r * pt, (y - r) * pt, x * width + r * pt, (y + r) * pt)
             self.sky.itemconfigure(item, fill=star)
         rise = t * t * (3 - 2 * t)
         self.sky.coords(self.moon, width - 84 * pt, (124 - 56 * rise) * pt)
-        self.sky.itemconfigure(self.moon, image=self.moon_at(round(t * 4), eclipse))
+        self.sky.itemconfigure(self.moon, image=self.moon_at(round(t * 4)))
         tint(self, color)
 
     def glide(self):
-        """Bulan naik saat macro mulai atau merekam, dan turun saat berhenti. Sekali jalan, 0,3 detik."""
-        goal = STEPS if self.running() or self.recorder else 0
+        """Bulan naik saat macro mulai, dan turun saat berhenti. Sekali jalan, 0,3 detik."""
+        goal = STEPS if self.running() else 0
         self.gliding = self.step != goal
         if self.gliding:
             self.step = self.step + (1 if goal > self.step else -1) if self.animated else goal
@@ -1325,14 +1258,11 @@ class App(tk.Tk):
             self.deiconify()
             self.lift()
             self.focus_force()
-        if self.recorded:
-            recorded, self.recorded = self.recorded, None
-            self.keep(recorded)
         macro = self.macro
         running = self.running()
-        state = (running, macro.path if running else self.path,
+        state = (running, macro.path if running else self.path, self.path,
                  bool(macro and macro.failed and macro.path == self.path), self.ready(), self.updating,
-                 self.newest, bool(self.recorder), self.hotkey, self.profile, self.both, self.free)
+                 self.newest, self.hotkey, self.profile, self.both, self.free)
         if state != self.shown:
             if self.sound and self.shown and running != self.shown[0]:
                 threading.Thread(target=winsound.Beep, args=(880 if running else 440, 90), daemon=True).start()
