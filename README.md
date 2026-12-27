@@ -20,8 +20,8 @@ Kalau aplikasi atau game tujuannya berjalan sebagai administrator, jalankan `Mac
 - **Script Lua**: klik, gerakan mouse, scroll, dan tombol keyboard, dengan pemicu dari tombol mouse atau keyboard.
 - **Perekam**: klik **Rekam**, lakukan klik, scroll, dan shortcut keyboard seperti biasa, lalu tekan F8. Hasilnya menjadi file `.lua`. Huruf, angka, dan simbol yang diketik tidak direkam, kecuali kamu menyalakannya di **Pengaturan**. Kursor langsung melompat ke titik klik, jadi jalur gerakan mouse tidak ikut direkam.
 - **Editor bawaan**: **Script baru** membuat file dari contoh singkat, dan tombol **Edit** membuka script di dalam aplikasi. Simpan dengan Ctrl+S, dan macro yang sedang berjalan langsung memakai isi yang baru.
-- **Jitter**: mouse bergetar horizontal dan vertikal selama pemicunya ditahan.
-- **Tarik ke bawah**: kursor turun perlahan selama pemicunya ditahan.
+- **Jitter**: mouse bergetar horizontal dan vertikal selama pemicunya ditahan, 0 sampai 20 px dengan langkah 0,5.
+- **Tarik ke bawah**: kursor turun perlahan selama pemicunya ditahan, 0 sampai 20 px per 20 ms dengan langkah 0,1. Untuk angka yang pas, arahkan mouse ke slidernya lalu putar roda mouse, atau pakai tombol panah.
 - **Ganti script otomatis**: pasangkan script ke sebuah aplikasi, dan script itu terpilih sendiri saat aplikasinya dibuka.
 - **Stop aman**: tombol yang sedang ditahan macro otomatis dilepas saat macro berhenti.
 - **Update dari aplikasi**: ada tulisan kecil kalau versi baru tersedia. Klik **Update** untuk memasangnya.

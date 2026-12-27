@@ -128,7 +128,8 @@ def load_settings():
         saved = {}
     values = {k: saved[k] if type(saved.get(k)) is type(v) else v for k, v in DEFAULTS.items()}
     values["rules"] = {exe: path for exe, path in values["rules"].items() if isinstance(path, str)}
-    values["jitter"], values["pull"] = (min(max(values[k], 0), 20) for k in ("jitter", "pull"))
+    for k in ("jitter", "pull"):  # angka bulat (sampai v8) atau pecahan
+        values[k] = saved[k] if type(saved.get(k)) in (int, float) and 0 <= saved[k] <= 20 else 0
     if values["hotkey"] not in VK:
         values["hotkey"] = DEFAULTS["hotkey"]
     if values["path"] and not Path(values["path"]).is_file():
@@ -415,16 +416,20 @@ def on_key(app, code, down, human):
 
 def shake(app):
     """Jitter dan tarikan ke bawah, selama macro berjalan dan tombol pemicunya ditahan. Satu putaran = 20 ms."""
-    side = 1  # berganti tiap putaran, jadi getarannya membentuk X: horizontal dan vertikal sekaligus
+    side = 1  # berganti tiap getaran, jadi bentuknya X: horizontal dan vertikal sekaligus
+    swing = drop = 0  # mouse hanya bisa bergerak utuh per piksel, jadi pecahannya ditabung ke putaran berikutnya
     while True:
         time.sleep(0.01)
-        jitter, pull = app.jitter, app.pull
         held = 1 in mouse_down and (3 in mouse_down or not app.both)
-        if (jitter or pull) and held and app.running():
-            u32.mouse_event(0x0001, side * jitter, pull // 2 - jitter, 0, 0)
+        if (app.jitter or app.pull) and held and app.running():
+            swing, drop = swing + app.jitter, drop + app.pull
+            size, down = round(swing), round(drop)
+            swing, drop = swing - size, drop - down
+            u32.mouse_event(0x0001, side * size, down // 2 - size, 0, 0)
             time.sleep(0.01)
-            u32.mouse_event(0x0001, -side * jitter, pull - pull // 2 + jitter, 0, 0)
-            side = -side
+            u32.mouse_event(0x0001, -side * size, down - down // 2 + size, 0, 0)
+            if size:
+                side = -side
 
 
 def latest():
@@ -597,11 +602,12 @@ class Button(Control):
 
 
 class Slider(Control):
-    """0 sampai top. Klik, seret, atau pakai tombol panah."""
+    """0 sampai top dalam langkah sebesar step. Klik, seret, putar roda mouse, atau pakai tombol panah."""
 
-    def __init__(self, parent, value, command, top=20):
+    def __init__(self, parent, value, command, step, top=20):
         super().__init__(parent, "200p", "24p")
-        self.command, self.value, self.top = command, value, top
+        self.command, self.step, self.count = command, step, round(top / step)
+        self.value = round(value / step)  # dihitung dalam langkah, supaya tidak ada sisa pembulatan
         (w, h), self.start = self.size, self.size[1] / 2
         self.length = w - h
         thick = round(3 * self.unit)
@@ -610,29 +616,31 @@ class Slider(Control):
         self.ring, self.knob = self.create_image(0, 0), self.create_image(0, 0)
         self.bind("<ButtonPress-1>", self.drag)
         self.bind("<B1-Motion>", self.drag)
-        for key, step in (("<Left>", -1), ("<Down>", -1), ("<Right>", 1), ("<Up>", 1),
-                          ("<Home>", -top), ("<End>", top)):
-            self.bind(key, lambda _, step=step: self.move_to(self.value + step))
+        self.bind("<MouseWheel>", lambda event: self.move_to(self.value + (1 if event.delta > 0 else -1)))
+        for key, change in (("<Left>", -1), ("<Down>", -1), ("<Right>", 1), ("<Up>", 1),
+                            ("<Home>", -self.count), ("<End>", self.count)):
+            self.bind(key, lambda _, change=change: self.move_to(self.value + change))
         self.draw()
 
     def drag(self, event):
         self.focus_set()
-        self.move_to(round((event.x - self.start) / self.length * self.top))
+        self.move_to(round((event.x - self.start) / self.length * self.count))
 
     def move_to(self, value):
-        value = min(max(value, 0), self.top)
+        value = min(max(value, 0), self.count)
         if value != self.value:
             self.draw(value=value)
-            self.command(value)
+            self.command(round(value * self.step, 1))
 
     def draw(self, **state):
         self.__dict__.update(state)
-        h, mid = self.size[1], self.size[1] / 2
-        x = self.start + self.length * self.value / self.top
+        h, mid, part = self.size[1], self.size[1] / 2, self.value / self.count
+        x = self.start + self.length * part
         self.coords(self.done, self.start, mid, x, mid)
         self.itemconfigure(self.done, fill=TEXT if self.hover or self.focused else MUTED)
         self.coords(self.knob, x, mid)
-        self.itemconfigure(self.knob, image=self.face(self.value, lambda: moon(round(h * 0.75), self.value / self.top)))
+        level = round(part * 20)  # 20 fase sudah terlihat mulus
+        self.itemconfigure(self.knob, image=self.face(level, lambda: moon(round(h * 0.75), level / 20)))
         self.coords(self.ring, x, mid)
         ring = self.face("ring", lambda: slab(h, h, self.unit, rgb(GROUND), mid / self.unit - 3, True))
         self.itemconfigure(self.ring, state="normal" if self.focused else "hidden", image=ring)
@@ -893,12 +901,13 @@ class App(tk.Tk):
         self.edit_button.grid_remove()
         knobs = tk.Frame(self, bg=GROUND)
         knobs.pack(fill="x", padx="20p", pady=("16p", "14p"))
-        for row, (name, label) in enumerate((("jitter", "Jitter"), ("pull", "Tarik ke bawah"))):
+        # Tarikan itu kecepatan, jadi perlu halus. Getaran di bawah setengah piksel tidak terasa.
+        for row, (name, label, step) in enumerate((("jitter", "Jitter", 0.5), ("pull", "Tarik ke bawah", 0.1))):
             amount = tk.Label(knobs, bg=GROUND, fg=MUTED, font=("Segoe UI", 10))
             self.set_amount(name, amount, getattr(self, name))
             tk.Label(knobs, text=label, bg=GROUND, fg=TEXT, font=("Segoe UI", 10)).grid(row=row, sticky="w")
             Slider(knobs, getattr(self, name), lambda value, name=name, amount=amount:
-                   self.set_amount(name, amount, value)).grid(row=row, column=1, padx="8p")
+                   self.set_amount(name, amount, value), step).grid(row=row, column=1, padx="8p")
             amount.grid(row=row, column=2, sticky="w")
         self.trigger = tk.Label(knobs, bg=GROUND, fg=MUTED, font=("Segoe UI", 9))
         self.trigger.grid(row=2, column=1, columnspan=2, sticky="w", padx="19p")
@@ -1064,7 +1073,7 @@ class App(tk.Tk):
 
     def set_amount(self, name, label, value):
         setattr(self, name, value)
-        label["text"] = f"{value} px" if value else "Mati"
+        label["text"] = f"{value:g} px".replace(".", ",") if value else "Mati"
 
     def start_update(self):
         if not self.updating:
