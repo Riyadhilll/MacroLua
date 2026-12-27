@@ -22,23 +22,26 @@ Kalau aplikasi atau game tujuannya berjalan sebagai administrator, jalankan `Mac
 - **Editor bawaan**: **Script baru** membuat file dari contoh singkat, dan tombol **Edit** membuka script di dalam aplikasi. Simpan dengan Ctrl+S, dan macro yang sedang berjalan langsung memakai isi yang baru.
 - **Jitter**: mouse bergetar horizontal dan vertikal selama pemicunya ditahan, 0 sampai 20 px dengan langkah 0,5.
 - **Tarik ke bawah**: kursor turun perlahan selama pemicunya ditahan, 0 sampai 20 px per 20 ms dengan langkah 0,1. Untuk angka yang pas, arahkan mouse ke slidernya lalu putar roda mouse, atau pakai tombol panah.
-- **Ganti script otomatis**: pasangkan script ke sebuah aplikasi, dan script itu terpilih sendiri saat aplikasinya dibuka.
+- **Klik otomatis**: 1 sampai 20 klik kiri per detik, selama pemicunya ditahan atau jalan terus.
+- **Profil**: script, slider, dan pemicunya tersimpan sebagai satu paket bernama. Pilih dari tombol **Profil** di sebelah Start. Perubahan langsung tersimpan ke profil yang sedang dipakai.
+- **Ganti profil otomatis**: pasangkan profil ke sebuah aplikasi, dan profil itu terpilih sendiri saat aplikasinya dibuka.
 - **Stop aman**: tombol yang sedang ditahan macro otomatis dilepas saat macro berhenti.
 - **Update dari aplikasi**: ada tulisan kecil kalau versi baru tersedia. Klik **Update** untuk memasangnya.
 
-Jitter dan Tarik ke bawah bisa dipakai tanpa file Lua.
+Jitter, Tarik ke bawah, dan Klik otomatis bisa dipakai tanpa file Lua.
 
 ### Pengaturan
 
 | Pengaturan | Awalnya |
 |---|---|
 | Tombol start/stop | F8 |
-| Pemicu jitter dan tarikan: klik kiri, atau klik kiri + kanan | Klik kiri |
+| Pemicu per profil: klik kiri, atau klik kiri + kanan | Klik kiri |
+| Klik otomatis per profil: jalan terus tanpa ditahan | Mati |
 | Bunyi saat start dan stop | Nyala |
 | Sembunyikan ke system tray saat diminimalkan | Mati |
 | Rekam juga ketikan huruf dan angka | Mati |
 
-File yang dipilih, slider, dan semua pengaturan tersimpan di `%APPDATA%\MacroLua\settings.json`, jadi tidak hilang saat aplikasi ditutup atau di-update.
+Profil dan semua pengaturan tersimpan di `%APPDATA%\MacroLua\settings.json`, jadi tidak hilang saat aplikasi ditutup atau di-update.
 
 ## Contoh script
 
@@ -89,7 +92,7 @@ Belum didukung: `PlayMacro`, tombol M, tombol G, dan pengaturan DPI.
 
 ### Privasi
 
-Selama terbuka, aplikasi membaca tombol mouse dan keyboard untuk mengenali tombol start/stop dan pemicu macro. Tombol yang ditekan hanya disimpan saat kamu memakai **Rekam** (tanpa ketikan huruf dan angka, kecuali kamu menyalakannya), ke file yang kamu pilih sendiri, dan tidak dikirim ke mana pun. Kalau ganti script otomatis dipakai, aplikasi juga membaca nama aplikasi yang sedang aktif. Aplikasi hanya terhubung ke GitHub, untuk mengecek dan mengunduh versi baru.
+Selama terbuka, aplikasi membaca tombol mouse dan keyboard untuk mengenali tombol start/stop dan pemicu macro. Tombol yang ditekan hanya disimpan saat kamu memakai **Rekam** (tanpa ketikan huruf dan angka, kecuali kamu menyalakannya), ke file yang kamu pilih sendiri, dan tidak dikirim ke mana pun. Kalau ganti profil otomatis dipakai, aplikasi juga membaca nama aplikasi yang sedang aktif. Aplikasi hanya terhubung ke GitHub, untuk mengecek dan mengunduh versi baru.
 
 ## Menjalankan dari kode sumber
 

@@ -8,13 +8,15 @@ from tkinter import filedialog, messagebox, ttk
 from urllib.request import urlopen
 from lupa.lua51 import LuaRuntime
 
-# Dua baris ini diisi otomatis oleh .github/workflows/release.yml, jangan diubah manual
+VERSION = "9.1"  # nama versi yang dilihat pengguna, ganti di sini sebelum rilis
+# Dua baris ini diisi otomatis oleh .github/workflows/release.yml. BUILD selalu naik, dan dipakai untuk mengecek update.
 REPO = ""
-VERSION = 0
+BUILD = 0
 
 SETTINGS = Path(os.environ.get("APPDATA", Path.home())) / "MacroLua" / "settings.json"
-DEFAULTS = dict(path="", jitter=0, pull=0, hotkey="f8", both=False, sound=True, to_tray=False, typing=False,
-                rules={})
+PROFILE = dict(path="", jitter=0, pull=0, clicks=0, both=False, free=False)  # isi satu profil
+DEFAULTS = PROFILE | dict(profile="Utama", profiles={}, rules={}, hotkey="f8", sound=True, to_tray=False, typing=False)
+UNITS = dict(jitter="px", pull="px", clicks="klik/dtk")
 TAG = 0x4C5541  # penanda input buatan macro, supaya tidak dikira klik asli
 
 # Nomor tombol API (1 kiri, 2 tengah, 3 kanan, 4 X1, 5 X2): flag tekan, flag lepas, data
@@ -52,7 +54,7 @@ WNDPROC = C.WINFUNCTYPE(C.c_ssize_t, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
 TRAY = 0x8001  # pesan dari ikon tray (WM_APP + 1)
 
 u32 = C.WinDLL("user32", use_last_error=True)
-k32, shell32, dwm = C.WinDLL("kernel32"), C.WinDLL("shell32"), C.WinDLL("dwmapi")
+k32, shell32, dwm = C.WinDLL("kernel32", use_last_error=True), C.WinDLL("shell32"), C.WinDLL("dwmapi")
 u32.mouse_event.argtypes = [W.DWORD, C.c_long, C.c_long, C.c_long, C.c_size_t]
 u32.keybd_event.argtypes = [C.c_ubyte, C.c_ubyte, W.DWORD, C.c_size_t]
 u32.GetAsyncKeyState.restype = u32.GetKeyState.restype = C.c_short
@@ -74,8 +76,11 @@ u32.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
 k32.OpenProcess.argtypes, k32.OpenProcess.restype = [W.DWORD, W.BOOL, W.DWORD], W.HANDLE
 k32.QueryFullProcessImageNameW.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, C.POINTER(W.DWORD)]
 k32.CloseHandle.argtypes = [W.HANDLE]
+k32.CreateMutexW.argtypes, k32.CreateMutexW.restype = [C.c_void_p, W.BOOL, W.LPCWSTR], W.HANDLE
 shell32.Shell_NotifyIconW.argtypes = [W.DWORD, C.c_void_p]
 dwm.DwmSetWindowAttribute.argtypes = [W.HWND, W.DWORD, C.c_void_p, W.DWORD]
+
+SHOW = u32.RegisterWindowMessageW("MacroLua.Show")  # dikirim saat app dibuka lagi padahal sudah berjalan
 
 mouse_down = set()  # tombol mouse yang ditekan jari, bukan oleh macro
 keys_down = set()
@@ -118,23 +123,38 @@ end
 """
 
 
-def load_settings():
+def clean(saved, defaults):
     """Nilai yang hilang, rusak, atau salah tipe diganti nilai awal, supaya app selalu bisa dibuka."""
+    if not isinstance(saved, dict):
+        saved = {}
+    values = {k: saved[k] if type(saved.get(k)) is type(v) else v for k, v in defaults.items()}
+    for k in ("jitter", "pull", "clicks"):  # bisa bulat atau pecahan
+        values[k] = saved[k] if type(saved.get(k)) in (int, float) and 0 <= saved[k] <= 20 else 0
+    return values
+
+
+def load_settings():
     try:
         saved = json.loads(SETTINGS.read_text("utf-8"))
     except (OSError, ValueError):
         saved = {}
-    if not isinstance(saved, dict):
-        saved = {}
-    values = {k: saved[k] if type(saved.get(k)) is type(v) else v for k, v in DEFAULTS.items()}
-    values["rules"] = {exe: path for exe, path in values["rules"].items() if isinstance(path, str)}
-    for k in ("jitter", "pull"):  # angka bulat (sampai v8) atau pecahan
-        values[k] = saved[k] if type(saved.get(k)) in (int, float) and 0 <= saved[k] <= 20 else 0
+    values = clean(saved, DEFAULTS)
     if values["hotkey"] not in VK:
         values["hotkey"] = DEFAULTS["hotkey"]
     if values["path"] and not Path(values["path"]).is_file():
         values["path"] = ""
-    return values
+    values["profile"] = values["profile"] or DEFAULTS["profile"]
+    current = {k: values[k] for k in PROFILE}
+    profiles = {name: clean(profile, PROFILE) for name, profile in values["profiles"].items() if name}
+    profiles[values["profile"]] = current
+    rules = {}
+    for exe, name in values["rules"].items():
+        if isinstance(name, str) and name.lower().endswith(".lua") and name not in profiles:
+            profiles[Path(exe).stem] = current | {"path": name}  # sampai v9, aturannya langsung menunjuk file
+            name = Path(exe).stem
+        if isinstance(name, str) and name in profiles:
+            rules[exe] = name
+    return values | {"profiles": profiles, "rules": rules}
 
 
 def cursor():
@@ -348,11 +368,13 @@ def listen(app):
     def proc(hwnd, message, wparam, lparam):
         if message == TRAY and lparam & 0xFFFF in (0x202, 0x205):  # klik kiri atau kanan di ikon tray
             app.reveal = True
+        elif message == SHOW:
+            app.reveal = True
         elif message == taskbar_created and app.hidden:  # Explorer dimulai ulang: semua ikon tray hilang
             app.tray(True)
         return u32.DefWindowProcW(hwnd, message, wparam, lparam)
     u32.SetWindowLongPtrW(hwnd, -4, proc)
-    for message in (TRAY, taskbar_created):  # tanpa ini, tray tidak merespons saat app jalan sebagai administrator
+    for message in (TRAY, SHOW, taskbar_created):  # tanpa ini, pesannya diblokir saat app jalan sebagai administrator
         u32.ChangeWindowMessageFilterEx(hwnd, message, 1, None)
     app.sink = hwnd
     devices = (RawDevice * 2)(RawDevice(1, 2, 0x100, hwnd), RawDevice(1, 6, 0x100, hwnd))
@@ -414,14 +436,17 @@ def on_key(app, code, down, human):
         app.macro.events.put(("KEY_PRESSED" if down else "KEY_RELEASED", name, "kb"))
 
 
+def triggered(app):
+    return 1 in mouse_down and (3 in mouse_down or not app.both)
+
+
 def shake(app):
     """Jitter dan tarikan ke bawah, selama macro berjalan dan tombol pemicunya ditahan. Satu putaran = 20 ms."""
     side = 1  # berganti tiap getaran, jadi bentuknya X: horizontal dan vertikal sekaligus
     swing = drop = 0  # mouse hanya bisa bergerak utuh per piksel, jadi pecahannya ditabung ke putaran berikutnya
     while True:
         time.sleep(0.01)
-        held = 1 in mouse_down and (3 in mouse_down or not app.both)
-        if (app.jitter or app.pull) and held and app.running():
+        if (app.jitter or app.pull) and triggered(app) and app.running():
             swing, drop = swing + app.jitter, drop + app.pull
             size, down = round(swing), round(drop)
             swing, drop = swing - size, drop - down
@@ -432,17 +457,37 @@ def shake(app):
                 side = -side
 
 
+def click(app):
+    """Klik kiri otomatis sebanyak app.clicks per detik, selama macro berjalan."""
+    due = 0
+    while True:
+        now, rate = time.perf_counter(), app.clicks  # rate dibaca sekali, karena slidernya bisa digeser kapan saja
+        # tidak mengklik jendela app ini sendiri, supaya tombol Stop tidak tertekan macro
+        if not (rate and app.running() and (app.free or triggered(app)) and not over_app()):
+            due = 0  # klik pertama berikutnya langsung, tanpa menunggu jeda yang lama
+            time.sleep(0.01)
+        elif now < due:
+            due = min(due, now + 1 / rate)  # slider bisa dinaikkan di tengah jeda yang panjang
+            time.sleep(min(due - now, 0.01))
+        else:
+            due = max(due, now - 0.02) + 1 / rate  # keterlambatan kecil dikejar, supaya jumlahnya tepat
+            u32.mouse_event(0x02, 0, 0, 0, TAG)
+            time.sleep(min(0.4 / rate, 0.03))
+            u32.mouse_event(0x04, 0, 0, 0, TAG)
+
+
 def latest():
+    """Nomor build, nama versi, dan data rilis terbaru."""
     with urlopen(f"https://api.github.com/repos/{REPO}/releases/latest", timeout=15) as reply:
         release = json.load(reply)
-    return int(release["tag_name"][1:]), release
+    return int(release["tag_name"][1:]), release["name"].split()[-1], release
 
 
 def watch(app):
     """Cek versi baru saat dibuka, lalu tiap jam. Kalau gagal (misalnya offline), coba lagi di cek berikutnya."""
     while REPO:
         with contextlib.suppress(Exception):
-            app.newest = latest()[0]
+            app.newest = latest()[:2]
         time.sleep(3600)
 
 
@@ -452,11 +497,11 @@ def update(app):
     try:
         if not REPO or not getattr(sys, "frozen", False):  # tanpa cek ini, python.exe yang akan tertukar
             return log("Tombol Update aktif di MacroLua.exe yang diunduh dari halaman Releases GitHub.")
-        newest, release = latest()
-        if newest <= VERSION:
+        build, name, release = latest()
+        if build <= BUILD:
             return log(f"Sudah versi terbaru (v{VERSION}).")
         asset = next(a for a in release["assets"] if a["name"] == "MacroLua.exe")
-        log(f"Mengunduh v{newest}, app akan terbuka ulang sendiri.")
+        log(f"Mengunduh {name}, app akan terbuka ulang sendiri.")
         with urlopen(asset["browser_download_url"], timeout=60) as reply:
             data = reply.read()
         if asset["digest"] != "sha256:" + hashlib.sha256(data).hexdigest():
@@ -754,6 +799,49 @@ class Editor(tk.Toplevel):
         return True
 
 
+class Ask(tk.Toplevel):
+    """Minta satu nama. Hasilnya di answer, None kalau batal."""
+
+    def __init__(self, app, title, value, taken):
+        super().__init__(app, bg=GROUND, padx="20p", pady="16p")
+        self.withdraw()
+        self.title(title)
+        self.resizable(False, False)
+        self.taken, self.answer = [name.lower() for name in taken], None
+        tk.Label(self, text="Nama profil", bg=GROUND, fg=TEXT, font=("Segoe UI", 10)).pack(anchor="w")
+        self.entry = tk.Entry(self, width=30, bg=DEEP, fg=TEXT, insertbackground=TEXT, bd=0, font=("Segoe UI", 11),
+                              highlightthickness=1, highlightbackground=LINE, highlightcolor=TEXT,
+                              selectbackground=MUTED, selectforeground=DEEP)
+        self.entry.insert(0, value)
+        self.entry.select_range(0, "end")
+        self.entry.pack(fill="x", ipady="4p", pady=("4p", "2p"))
+        self.problem = tk.Label(self, bg=GROUND, fg=ERROR, font=("Segoe UI", 9))
+        self.problem.pack(anchor="w")
+        row = tk.Frame(self, bg=GROUND)
+        row.pack(anchor="w", pady=("4p", 0))
+        for text, color, command in (("Simpan", MOON, self.submit), ("Batal", RAISED, self.destroy)):
+            button = Button(row, "72p", command)
+            button.show(text, color)
+            button.pack(side="left")
+        self.entry.bind("<Return>", lambda _: self.submit())
+        self.bind("<Escape>", lambda _: self.destroy())
+        self.transient(app)
+        dark_title(self)
+        self.geometry(f"+{app.winfo_rootx() + 40}+{app.winfo_rooty() + 80}")
+        self.deiconify()
+        self.entry.focus_set()
+        self.grab_set()
+        self.wait_window()
+
+    def submit(self):
+        name = self.entry.get().strip()
+        self.problem["text"] = ("Namanya belum diisi." if not name else "Nama ini sudah dipakai."
+                                if name.lower() in self.taken else "Paling panjang 30 huruf." if len(name) > 30 else "")
+        if not self.problem["text"]:
+            self.answer = name
+            self.destroy()
+
+
 class Settings(tk.Toplevel):
     def __init__(self, app):
         super().__init__(app, bg=GROUND, padx="20p", pady="16p")
@@ -765,20 +853,24 @@ class Settings(tk.Toplevel):
         self.hotkey_button = Button(self, "110p", self.capture)
         self.text("Tombol start/stop").grid(row=0, sticky="w")
         self.hotkey_button.grid(row=0, column=1, columnspan=2, sticky="e")
-        self.switch(1, "Jitter dan tarikan hanya saat klik kiri + kanan", "both")
-        self.switch(2, "Bunyi saat start dan stop", "sound", gap="12p")
-        self.switch(3, "Sembunyikan ke tray saat diminimalkan", "to_tray")
-        self.switch(4, "Rekam juga ketikan huruf dan angka", "typing", gap="12p")
-        self.text("Ganti script otomatis", font=("Segoe UI Semibold", 12)).grid(
-            row=5, columnspan=3, sticky="w", pady=("20p", 0))
-        self.note = self.text("Script langsung terpilih saat aplikasinya dibuka.", fg=MUTED)
-        self.note.grid(row=6, columnspan=3, sticky="w")
+        self.switches = []
+        self.switch(1, "Bunyi saat start dan stop", "sound", gap="8p")
+        self.switch(2, "Sembunyikan ke tray saat diminimalkan", "to_tray")
+        self.switch(3, "Rekam juga ketikan huruf dan angka", "typing")
+        self.heading = self.text("", font=("Segoe UI Semibold", 12))
+        self.heading.grid(row=4, columnspan=3, sticky="w", pady=("20p", 0))
+        self.switch(5, "Pemicunya klik kiri + kanan, bukan klik kiri saja", "both")
+        self.switch(6, "Klik otomatis jalan terus tanpa ditahan", "free")
+        self.text("Ganti profil otomatis", font=("Segoe UI Semibold", 12)).grid(
+            row=7, columnspan=3, sticky="w", pady=("20p", 0))
+        self.note = self.text("Profil langsung terpilih saat aplikasinya dibuka.", fg=MUTED)
+        self.note.grid(row=8, columnspan=3, sticky="w")
         self.rules = tk.Frame(self, bg=GROUND)
-        self.rules.grid(row=7, columnspan=3, sticky="ew", pady="4p")
+        self.rules.grid(row=9, columnspan=3, sticky="ew", pady="4p")
         self.rules.columnconfigure(0, weight=1)
         add = Button(self, "200p", self.add_rule)
-        add.show("Pasangkan script ini ke aplikasi")
-        add.grid(row=8, columnspan=3, sticky="w")
+        add.show("Pasangkan profil ini ke aplikasi")
+        add.grid(row=10, columnspan=3, sticky="w")
         self.draw_rules()
         self.sync()
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -791,22 +883,26 @@ class Settings(tk.Toplevel):
         return tk.Label(parent or self, text=text, bg=GROUND, fg=fg, font=font)
 
     def switch(self, row, label, name, gap=0):
-        def change(on):
-            setattr(self.app, name, on)
-            state["text"] = "Nyala" if on else "Mati"
-        state = self.text("", fg=MUTED)
-        change(getattr(self.app, name))
         self.text(label).grid(row=row, sticky="w", pady=(gap, 0))
+        state = self.text("", fg=MUTED)
         state.grid(row=row, column=1, sticky="e", padx=("24p", "2p"), pady=(gap, 0))
-        Switch(self, getattr(self.app, name), change).grid(row=row, column=2, pady=(gap, 0))
+        switch = Switch(self, getattr(self.app, name), lambda on: setattr(self.app, name, on))
+        switch.grid(row=row, column=2, pady=(gap, 0))
+        self.switches.append((name, switch, state))
 
     def capture(self):
         self.app.capturing = True
 
-    def sync(self):  # tombolnya ditangkap di thread listen, yang tidak boleh menyentuh widget
+    def sync(self):  # tombol ditangkap di thread listen, dan profil bisa berganti sendiri saat jendela ini terbuka
         self.waiting = self.app.capturing
         self.hotkey_button.show("Tekan tombol…" if self.waiting else self.app.hotkey.upper(),
                                 MOON if self.waiting else RAISED)
+        self.heading["text"] = f"Profil {self.app.profile}"
+        for name, switch, state in self.switches:
+            on = getattr(self.app, name)
+            state["text"] = "Nyala" if on else "Mati"
+            if switch.on != on:
+                switch.draw(on=on)
         self.app.after(100, self.poll)
 
     def poll(self):
@@ -814,20 +910,16 @@ class Settings(tk.Toplevel):
             self.sync()
 
     def add_rule(self):
-        path = self.app.path
-        if not path:
-            self.note["text"] = "Pilih file .lua dulu di jendela utama."
-            return
         self.note["text"] = "Pindah ke aplikasinya sekarang, ditunggu 5 detik…"
-        self.app.after(5000, self.finish_rule, path)
+        self.app.after(5000, self.finish_rule, self.app.profile)
 
-    def finish_rule(self, path):
-        if self.app.settings is not self:
+    def finish_rule(self, name):
+        if self.app.settings is not self or name not in self.app.profiles:
             return
         exe = foreground()
         if exe and exe != Path(sys.executable).name.lower():
-            self.app.rules[exe] = path
-            self.note["text"] = f"{exe} sekarang memakai {Path(path).name}."
+            self.app.rules[exe] = name
+            self.note["text"] = f"{exe} sekarang memakai profil {name}."
             self.draw_rules()
         else:
             self.note["text"] = "Aplikasinya belum terbaca. Klik lagi, lalu pindah ke jendelanya."
@@ -835,8 +927,8 @@ class Settings(tk.Toplevel):
     def draw_rules(self):
         for child in self.rules.winfo_children():
             child.destroy()
-        for row, (exe, path) in enumerate(self.app.rules.items()):
-            self.text(f"{exe}: {Path(path).name}", self.rules).grid(row=row, sticky="w")
+        for row, (exe, name) in enumerate(self.app.rules.items()):
+            self.text(f"{exe}: {name}", self.rules).grid(row=row, sticky="w")
             button = Button(self.rules, "56p", lambda exe=exe: self.remove_rule(exe))
             button.show("Hapus")
             button.grid(row=row, column=1)
@@ -857,18 +949,18 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.withdraw()  # ditampilkan setelah title bar gelap terpasang, supaya tidak berkedip putih
-        self.__dict__.update(load_settings())  # semua nama di DEFAULTS
+        self.__dict__.update(load_settings())  # semua nama di PROFILE dan DEFAULTS
         self.macro = self.shown = self.editor = self.settings = self.recorder = self.recorded = self.sink = None
         self.capturing = self.hidden = self.reveal = False
         self.saved = self.active = ""  # pengaturan yang sudah tersimpan, exe yang sedang aktif
         self.updating = self.restart = False
-        self.newest = VERSION
+        self.newest, self.instance, self.sliders = (BUILD, ""), None, {}
         self.lines = collections.deque(maxlen=300)
-        self.title(f"Macro Lua v{VERSION}" if VERSION else "Macro Lua")
+        self.title(f"Macro Lua v{VERSION}")
         self.configure(bg=GROUND)
         px = self.winfo_pixels  # ukuran dalam poin ("18p") ikut membesar di layar 125%, 150%, dst.
-        self.geometry(f"{px('440p')}x{px('450p')}")
-        self.minsize(px("400p"), px("360p"))
+        self.geometry(f"{px('440p')}x{px('475p')}")
+        self.minsize(px("420p"), px("395p"))
         animated = W.BOOL(True)
         u32.SystemParametersInfoW(0x1042, 0, C.byref(animated), 0)  # "Efek animasi" di Pengaturan Windows
         self.animated, self.step, self.gliding, self.moons = bool(animated), 0, False, {}
@@ -884,9 +976,14 @@ class App(tk.Tk):
                                   or self.recorder else self.choose(), height="38p", radius=22,
                                   font=("Segoe UI Semibold", 12))
         self.sky.create_window(px("18p"), px("82p"), anchor="nw", window=self.main_button)
+        self.profile_button = Button(self.sky, "132p", self.choose_profile)
+        h = px("4p")  # segitiga digambar sendiri, karena hurufnya tidak ada di semua font
+        self.arrow = image(2 * h, h, lambda x, y: (*rgb(MUTED), round(255 * cover((abs(x - h) - h + y) * 0.7))))
+        self.profile_button.create_image(px("118p"), px("14p"), image=self.arrow)
+        self.sky.create_window(px("158p"), px("87p"), anchor="nw", window=self.profile_button)
         self.sky.bind("<Configure>", lambda _: self.draw_sky())
 
-        # Tanah: alat untuk script, lalu jitter dan tarikan
+        # Tanah: alat untuk script, lalu jitter, tarikan, dan klik otomatis
         tools = tk.Frame(self, bg=GROUND)
         tools.pack(fill="x", padx="18p", pady=("12p", 0))
         self.file_button = Button(tools, "80p", self.choose)
@@ -902,15 +999,17 @@ class App(tk.Tk):
         knobs = tk.Frame(self, bg=GROUND)
         knobs.pack(fill="x", padx="20p", pady=("16p", "14p"))
         # Tarikan itu kecepatan, jadi perlu halus. Getaran di bawah setengah piksel tidak terasa.
-        for row, (name, label, step) in enumerate((("jitter", "Jitter", 0.5), ("pull", "Tarik ke bawah", 0.1))):
+        for row, (name, label, step) in enumerate((("jitter", "Jitter", 0.5), ("pull", "Tarik ke bawah", 0.1),
+                                                   ("clicks", "Klik otomatis", 1))):
             amount = tk.Label(knobs, bg=GROUND, fg=MUTED, font=("Segoe UI", 10))
             self.set_amount(name, amount, getattr(self, name))
             tk.Label(knobs, text=label, bg=GROUND, fg=TEXT, font=("Segoe UI", 10)).grid(row=row, sticky="w")
-            Slider(knobs, getattr(self, name), lambda value, name=name, amount=amount:
-                   self.set_amount(name, amount, value), step).grid(row=row, column=1, padx="8p")
+            self.sliders[name] = Slider(knobs, getattr(self, name), lambda value, name=name, amount=amount:
+                                        self.set_amount(name, amount, value), step)
+            self.sliders[name].grid(row=row, column=1, padx="8p")
             amount.grid(row=row, column=2, sticky="w")
         self.trigger = tk.Label(knobs, bg=GROUND, fg=MUTED, font=("Segoe UI", 9))
-        self.trigger.grid(row=2, column=1, columnspan=2, sticky="w", padx="19p")
+        self.trigger.grid(row=3, column=1, columnspan=2, sticky="w", padx="19p")
 
         # Kaki: hal yang jarang disentuh
         foot = tk.Frame(self, bg=GROUND)
@@ -962,6 +1061,7 @@ class App(tk.Tk):
                      or u32.LoadIconW(None, 32512))  # ikon bawaan Windows
         threading.Thread(target=listen, args=(self,), daemon=True).start()
         threading.Thread(target=shake, args=(self,), daemon=True).start()
+        threading.Thread(target=click, args=(self,), daemon=True).start()
         threading.Thread(target=watch, args=(self,), daemon=True).start()
 
     def running(self):
@@ -1031,7 +1131,58 @@ class App(tk.Tk):
         else:
             self.settings = Settings(self)
 
+    def choose_profile(self):
+        menu = tk.Menu(self, tearoff=False, bg=RAISED, fg=TEXT, activebackground=SHADE, activeforeground=TEXT,
+                       disabledforeground=LINE, selectcolor=MOON, bd=0, font=("Segoe UI", 10))
+        self.picked = tk.StringVar(self, self.profile)
+        for name in self.profiles:
+            menu.add_radiobutton(label=name, value=name, variable=self.picked, command=lambda name=name: self.use(name))
+        menu.add_separator()
+        menu.add_command(label="Profil baru…", command=self.new_profile)
+        menu.add_command(label="Ganti nama…", command=self.rename_profile)
+        menu.add_command(label="Hapus profil ini", command=self.delete_profile,
+                         state="normal" if len(self.profiles) > 1 else "disabled")
+        button = self.profile_button
+        menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.size[1])
+
+    def use(self, name):
+        """Pindah profil. Script yang sedang berjalan ikut berganti."""
+        self.store()  # simpan dulu isi profil yang ditinggalkan
+        self.profile, values = name, self.profiles[name]
+        self.path, self.both, self.free = values["path"], values["both"], values["free"]
+        for knob, slider in self.sliders.items():
+            slider.move_to(round(values[knob] / slider.step))
+        if self.running() and self.macro.path != self.path:
+            self.restart_macro()
+
+    def new_profile(self):
+        name = Ask(self, "Profil baru", "", self.profiles).answer
+        if name:
+            self.store()
+            self.profile = name  # berawal sebagai salinan profil sebelumnya, disimpan oleh store()
+            self.store()
+
+    def rename_profile(self):
+        old = self.profile
+        name = Ask(self, "Ganti nama profil", old, [other for other in self.profiles if other != old]).answer
+        if name:
+            self.profiles = {name if key == old else key: value for key, value in self.profiles.items()}
+            self.rules = {exe: name if target == old else target for exe, target in self.rules.items()}
+            self.profile = name
+            if self.settings:
+                self.settings.draw_rules()
+
+    def delete_profile(self):
+        old = self.profile
+        if messagebox.askyesno("Hapus profil", f"Hapus profil {old}? File .lua-nya tidak ikut terhapus.", parent=self):
+            self.use(next(name for name in self.profiles if name != old))
+            del self.profiles[old]
+            self.rules = {exe: target for exe, target in self.rules.items() if target != old}
+            if self.settings:
+                self.settings.draw_rules()
+
     def store(self):
+        self.profiles[self.profile] = {name: getattr(self, name) for name in PROFILE}
         text = json.dumps({name: getattr(self, name) for name in DEFAULTS}, indent=2)
         if text != self.saved:
             self.saved = text
@@ -1044,17 +1195,15 @@ class App(tk.Tk):
                 self.lines.append(f"Error: pengaturan gagal disimpan ({e})")
 
     def tick(self):
-        """Dua kali per detik: simpan pengaturan yang berubah, dan ganti script sesuai aplikasi yang aktif."""
+        """Dua kali per detik: simpan pengaturan yang berubah, dan ganti profil sesuai aplikasi yang aktif."""
         self.store()
         exe = foreground() if self.rules else ""
         if exe != self.active:
             self.active = exe
-            path = self.rules.get(exe)
-            if path and path != self.path and not self.recorder:
-                self.path = path
-                self.lines.append(f"{exe}: memakai {Path(path).name}")
-                if self.running():
-                    self.restart_macro()
+            name = self.rules.get(exe, self.profile)
+            if name != self.profile and not self.recorder:
+                self.use(name)
+                self.lines.append(f"{exe}: memakai profil {name}")
         self.after(500, self.tick)
 
     def tray(self, add):
@@ -1069,11 +1218,11 @@ class App(tk.Tk):
             self.withdraw()
 
     def ready(self):
-        return bool(self.path or self.jitter or self.pull)
+        return bool(self.path or self.jitter or self.pull or self.clicks)
 
     def set_amount(self, name, label, value):
         setattr(self, name, value)
-        label["text"] = f"{value:g} px".replace(".", ",") if value else "Mati"
+        label["text"] = f"{value:g} {UNITS[name]}".replace(".", ",") if value else "Mati"
 
     def start_update(self):
         if not self.updating:
@@ -1099,17 +1248,19 @@ class App(tk.Tk):
             self.macro = Macro(self.path, self.lines.append)
             self.macro.start()
         else:
-            self.lines.append("Pilih file .lua atau geser jitter/tarikan dulu.")
+            self.lines.append("Pilih file .lua atau geser salah satu slider dulu.")
 
-    def show(self, running, path, failed, ready, updating, newest, recording, hotkey, both):
-        self.update_button.show("Tunggu…" if updating else "Update", MOON if newest > VERSION else GROUND)
-        self.notice["text"] = f"v{newest} tersedia" if newest > VERSION else ""
+    def show(self, running, path, failed, ready, updating, newest, recording, hotkey, profile, both, free):
+        self.update_button.show("Tunggu…" if updating else "Update", MOON if newest[0] > BUILD else GROUND)
+        self.notice["text"] = f"{newest[1]} tersedia" if newest[0] > BUILD else ""
+        self.profile_button.show(f"Profil: {profile if len(profile) <= 11 else profile[:10] + '…'}")
         self.record_button.show("Batal" if recording else "Rekam")
         self.file_button.show("Ganti file" if self.path else "Pilih .lua")
         (self.file_button.grid if running or ready else self.file_button.grid_remove)()
         if self.path:
             self.edit_button.grid()
-        self.trigger["text"] = f"Bekerja selama klik kiri{' + kanan' if both else ''} ditahan"
+        self.trigger["text"] = (f"Bekerja selama klik kiri{' + kanan' if both else ''} ditahan"
+                                f"{'. Klik otomatis jalan terus.' if free else ''}")
         if recording:
             headline, detail = "Sedang merekam", "Pakai mouse dan shortcut seperti biasa"
             self.main_button.show(f"Selesai ({hotkey.upper()})", MOON)
@@ -1140,7 +1291,7 @@ class App(tk.Tk):
         eclipse = bool(self.recorder)
         sky = mix(rgb(SKY), rgb(MOONLIT), 0 if eclipse else t)
         color = "#%02x%02x%02x" % sky
-        self.sky["bg"] = self.main_button["bg"] = color
+        self.sky["bg"] = self.main_button["bg"] = self.profile_button["bg"] = color
         star = "#%02x%02x%02x" % mix(rgb(MUTED), sky, 0 if eclipse else t)
         for item, (x, y, r) in zip(self.stars, STARS):
             self.sky.coords(item, x * width - r * pt, (y - r) * pt, x * width + r * pt, (y + r) * pt)
@@ -1163,6 +1314,7 @@ class App(tk.Tk):
         if self.restart:
             self.restart = False
             if self.close():
+                k32.CloseHandle(self.instance)  # supaya exe baru tidak mengira app ini masih berjalan
                 # tanpa variabel ini, PyInstaller mengira exe baru adalah proses anak dari exe lama
                 subprocess.Popen([sys.executable], env=os.environ | {"PYINSTALLER_RESET_ENVIRONMENT": "1"})
                 return
@@ -1180,7 +1332,7 @@ class App(tk.Tk):
         running = self.running()
         state = (running, macro.path if running else self.path,
                  bool(macro and macro.failed and macro.path == self.path), self.ready(), self.updating,
-                 self.newest, bool(self.recorder), self.hotkey, self.both)
+                 self.newest, bool(self.recorder), self.hotkey, self.profile, self.both, self.free)
         if state != self.shown:
             if self.sound and self.shown and running != self.shown[0]:
                 threading.Thread(target=winsound.Beep, args=(880 if running else 440, 90), daemon=True).start()
@@ -1218,9 +1370,20 @@ class App(tk.Tk):
         return True
 
 
-if __name__ == "__main__":
+def main():
+    instance = k32.CreateMutexW(None, False, "MacroLua")
+    if C.get_last_error() in (5, 183):  # sudah berjalan (5: sebagai administrator), jadi munculkan jendelanya saja
+        u32.AllowSetForegroundWindow(-1)
+        u32.PostMessageW(0xFFFF, SHOW, 0, 0)
+        return
     if getattr(sys, "frozen", False):
         with contextlib.suppress(OSError):  # sisa update; kalau masih terkunci, terhapus saat app dibuka lagi
             Path(sys.executable).with_suffix(".old").unlink()
     u32.SetProcessDPIAware()
-    App().mainloop()
+    app = App()
+    app.instance = instance
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    main()
