@@ -52,7 +52,7 @@ WNDPROC = C.WINFUNCTYPE(C.c_ssize_t, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
 TRAY = 0x8001  # pesan dari ikon tray (WM_APP + 1)
 
 u32 = C.WinDLL("user32", use_last_error=True)
-k32, shell32 = C.WinDLL("kernel32"), C.WinDLL("shell32")
+k32, shell32, dwm = C.WinDLL("kernel32"), C.WinDLL("shell32"), C.WinDLL("dwmapi")
 u32.mouse_event.argtypes = [W.DWORD, C.c_long, C.c_long, C.c_long, C.c_size_t]
 u32.keybd_event.argtypes = [C.c_ubyte, C.c_ubyte, W.DWORD, C.c_size_t]
 u32.GetAsyncKeyState.restype = u32.GetKeyState.restype = C.c_short
@@ -72,6 +72,7 @@ k32.OpenProcess.argtypes, k32.OpenProcess.restype = [W.DWORD, W.BOOL, W.DWORD], 
 k32.QueryFullProcessImageNameW.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, C.POINTER(W.DWORD)]
 k32.CloseHandle.argtypes = [W.HANDLE]
 shell32.Shell_NotifyIconW.argtypes = [W.DWORD, C.c_void_p]
+dwm.DwmSetWindowAttribute.argtypes = [W.HWND, W.DWORD, C.c_void_p, W.DWORD]
 
 mouse_down = set()  # tombol mouse yang ditekan jari, bukan oleh macro
 keys_down = set()
@@ -467,10 +468,23 @@ def update(app):
         app.updating = False
 
 
-# Tema: "lua" berarti bulan. Sabit = macro diam, purnama = macro berjalan, jadi status terbaca sekilas.
-NIGHT, DEEP, RAISED = "#171B26", "#10131B", "#2B3142"  # latar, latar log, tombol biasa
-TEXT, MUTED, MOON, ERROR = "#ECE8DD", "#A0A6B6", "#F3D488", "#FF9A8A"
-CRATERS = ((-0.3, -0.35, 0.2), (0.35, 0.05, 0.27), (-0.2, 0.45, 0.14))  # x, y, radius (radius bulan = 1)
+# Tema: "lua" berarti bulan. Langit di atas menunjukkan status, tanah di bawahnya berisi alat.
+#   Diam     : sabit rendah di cakrawala.
+#   Berjalan : purnama naik, langit terang, dan bintang memudar, seperti malam purnama yang asli.
+#   Merekam  : gerhana merah, langit tetap gelap.
+# Bulan kecil yang sama menjadi pegangan slider dan sakelar: makin penuh berarti makin aktif.
+# Gelap karena app ini dipakai di samping game. MOON hanya untuk yang aktif atau yang perlu ditekan.
+SKY, MOONLIT = "#1C2440", "#33416E"
+GROUND, DEEP = "#141824", "#0E111A"  # tempat alat, latar log
+RAISED, LINE, SHADE = "#2A3146", "#6D79A3", "#414C72"  # tombol biasa, garis slider, sisi gelap bulan
+TEXT, MUTED, MOON, ERROR = "#ECE8DD", "#B4BACB", "#F3D488", "#FF9A8A"
+ECLIPSE, CRATER = "#D8745B", "#5A3C28"  # bulan saat merekam, bayangan kawah
+CRATERS = ((-0.3, -0.35, 0.2), (0.35, 0.05, 0.27), (-0.2, 0.45, 0.14), (0.15, -0.65, 0.1), (-0.68, 0.08, 0.11),
+           (0.42, 0.6, 0.1))  # x, y, radius (radius bulan = 1)
+STARS = ((0.57, 11, 0.6), (0.61, 38, 0.9), (0.67, 21, 0.5), (0.72, 9, 0.9), (0.79, 30, 0.6), (0.86, 14, 0.9),
+         (0.92, 36, 0.5), (0.97, 13, 0.8), (0.63, 73, 0.6), (0.67, 106, 0.8), (0.57, 121, 0.5), (0.97, 66, 0.7))
+# x (0-1 dari lebar, hanya di kanan supaya tidak menabrak tulisan), y dan radius dalam poin
+STEPS = 12  # langkah gerak bulan dari sabit ke purnama, 25 ms per langkah
 
 
 def mix(a, b, t):
@@ -495,36 +509,68 @@ def image(w, h, paint):
                          + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-def moon(size, t):
-    """t = 0 sabit, t = 1 purnama."""
-    r, dark, light = size / 2, rgb(RAISED), mix(rgb(MUTED), rgb(MOON), t)
-    crater_color = mix(light, dark, 0.2 * t)
+def moon(size, t, full=MOON, halo=0):
+    """t = 0 sabit, t = 1 purnama berwarna full. halo = lebar cahaya di luar piringan (radius bulan = 1)."""
+    mid, r = size / 2, size / 2 / (1 + halo)
+    dark, light = rgb(SHADE), mix(rgb(MUTED), rgb(full), t)
+    crater_color = mix(light, rgb(CRATER), 0.18)
+    craters = CRATERS if r > 20 else ()  # di ukuran kecil kawah hanya terlihat seperti noda
 
     def paint(x, y):
-        x, y = x / r - 1, y / r - 1
-        alpha = cover((math.hypot(x, y) - 1) * r + 0.5)
+        x, y = (x - mid) / r, (y - mid) / r
+        distance = math.hypot(x, y)
+        alpha = cover((distance - 1) * r + 0.5)
         if not alpha:
-            return 0, 0, 0, 0
+            glow = max(1 - (distance - 1) / halo, 0) if halo else 0
+            return *light, round(60 * t * glow * glow)
         lit = cover((1 - math.hypot(x + 0.4 + 1.65 * t, y)) * r)
-        crater = max(cover((math.hypot(x - a, y - b) - k) * r) for a, b, k in CRATERS)
+        crater = max((cover((math.hypot(x - a, y - b) - k) * r) for a, b, k in craters), default=0)
         return *mix(dark, mix(light, crater_color, crater), lit), round(255 * alpha)
     return image(size, size, paint)
 
 
-class Button(tk.Canvas):
-    """Tombol bersudut halus: tk.Button di Windows selalu kotak."""
+def slab(w, h, unit, fill, radius, focused):
+    """Persegi bersudut halus dengan garis fokus. unit = 1 piksel di layar 100%."""
+    ring = rgb(TEXT)
 
-    def __init__(self, parent, width, command):
-        super().__init__(parent, width=width, height="30p", bg=NIGHT, highlightthickness=0, cursor="hand2", takefocus=1)
-        self.command, self.color, self.faces = command, RAISED, {}
+    def edge(x, y, inset, radius):  # jarak ke tepi persegi bersudut bulat
+        dx, dy = abs(x - w / 2) - w / 2 + inset + radius, abs(y - h / 2) - h / 2 + inset + radius
+        return math.hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0) - radius
+
+    def paint(x, y):
+        body = cover(edge(x, y, 3 * unit, radius * unit))
+        if body or not focused:
+            return *fill, round(255 * body)
+        return *ring, round(255 * cover(abs(edge(x, y, unit, (radius + 2) * unit)) - unit * 0.75))
+    return image(w, h, paint)
+
+
+class Control(tk.Canvas):
+    """Dasar tombol, slider, dan sakelar: bisa difokuskan, dan digambar ulang saat disorot, ditekan, atau berubah."""
+
+    def __init__(self, parent, width, height):
+        super().__init__(parent, width=width, height=height, bg=GROUND, highlightthickness=0, cursor="hand2",
+                         takefocus=1)
         self.hover = self.pressed = self.focused = False
-        self.size = self.winfo_reqwidth(), self.winfo_reqheight()
-        self.face = self.create_image(0, 0, anchor="nw")
-        self.label = self.create_text(self.size[0] / 2, self.size[1] / 2, font=("Segoe UI Semibold", 10))
+        self.size, self.unit = (self.winfo_reqwidth(), self.winfo_reqheight()), self.winfo_fpixels("0.75p")
+        self.faces = {}
         for event, state in (("<Enter>", {"hover": True}), ("<Leave>", {"hover": False}),
-                             ("<FocusIn>", {"focused": True}), ("<FocusOut>", {"focused": False}),
-                             ("<ButtonPress-1>", {"pressed": True})):
+                             ("<FocusIn>", {"focused": True}), ("<FocusOut>", {"focused": False})):
             self.bind(event, lambda _, state=state: self.draw(**state))
+
+    def face(self, key, paint):
+        if key not in self.faces:
+            self.faces[key] = paint()
+        return self.faces[key]
+
+
+class Button(Control):
+    def __init__(self, parent, width, command, height="27p", radius=6, font=("Segoe UI", 10)):
+        super().__init__(parent, width, height)
+        self.command, self.color, self.radius = command, RAISED, radius
+        self.back = self.create_image(0, 0, anchor="nw")
+        self.label = self.create_text(self.size[0] / 2, self.size[1] / 2, font=font)
+        self.bind("<ButtonPress-1>", lambda _: self.draw(pressed=True))
         self.bind("<ButtonRelease-1>", self.release)
         self.bind("<space>", lambda _: self.command())
         self.bind("<Return>", lambda _: self.command())
@@ -534,39 +580,94 @@ class Button(tk.Canvas):
         if 0 <= event.x < self.size[0] and 0 <= event.y < self.size[1]:
             self.command()
 
-    def show(self, text, color):
-        self.itemconfigure(self.label, text=text, fill=TEXT if color == RAISED else DEEP)
+    def show(self, text, color=RAISED):
+        self.itemconfigure(self.label, text=text, fill=DEEP if color in (MOON, TEXT) else TEXT)
         self.draw(color=color)
 
     def draw(self, **state):
         self.__dict__.update(state)
-        key = self.color, self.hover, self.pressed, self.focused
-        if key not in self.faces:
-            self.faces[key] = self.paint_face()
-        self.itemconfigure(self.face, image=self.faces[key])
-
-    def paint_face(self):
-        (w, h), unit = self.size, self.winfo_fpixels("0.75p")  # 1 unit = 1 piksel di layar 100%
-        fill, ring = rgb(self.color), rgb(TEXT)
+        fill = rgb(self.color)
         if self.pressed or self.hover:
             fill = mix(fill, (0, 0, 0) if self.pressed else (255, 255, 255), 0.14)
+        self.itemconfigure(self.back, image=self.face((fill, self.focused), lambda: slab(
+            *self.size, self.unit, fill, self.radius, self.focused)))
 
-        def edge(x, y, inset, radius):  # jarak ke tepi persegi bersudut bulat
-            dx, dy = abs(x - w / 2) - w / 2 + inset + radius, abs(y - h / 2) - h / 2 + inset + radius
-            return math.hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0) - radius
 
-        def paint(x, y):
-            body = cover(edge(x, y, 3 * unit, 7 * unit))
-            if body or not self.focused:
-                return *fill, round(255 * body)
-            return *ring, round(255 * cover(abs(edge(x, y, unit, 9 * unit)) - unit * 0.75))
-        return image(w, h, paint)
+class Slider(Control):
+    """0 sampai top. Klik, seret, atau pakai tombol panah."""
+
+    def __init__(self, parent, value, command, top=20):
+        super().__init__(parent, "200p", "24p")
+        self.command, self.value, self.top = command, value, top
+        (w, h), self.start = self.size, self.size[1] / 2
+        self.length = w - h
+        thick = round(3 * self.unit)
+        self.create_line(self.start, h / 2, w - self.start, h / 2, fill=LINE, width=thick)
+        self.done = self.create_line(0, 0, 0, 0, width=thick)
+        self.ring, self.knob = self.create_image(0, 0), self.create_image(0, 0)
+        self.bind("<ButtonPress-1>", self.drag)
+        self.bind("<B1-Motion>", self.drag)
+        for key, step in (("<Left>", -1), ("<Down>", -1), ("<Right>", 1), ("<Up>", 1),
+                          ("<Home>", -top), ("<End>", top)):
+            self.bind(key, lambda _, step=step: self.move_to(self.value + step))
+        self.draw()
+
+    def drag(self, event):
+        self.focus_set()
+        self.move_to(round((event.x - self.start) / self.length * self.top))
+
+    def move_to(self, value):
+        value = min(max(value, 0), self.top)
+        if value != self.value:
+            self.draw(value=value)
+            self.command(value)
+
+    def draw(self, **state):
+        self.__dict__.update(state)
+        h, mid = self.size[1], self.size[1] / 2
+        x = self.start + self.length * self.value / self.top
+        self.coords(self.done, self.start, mid, x, mid)
+        self.itemconfigure(self.done, fill=TEXT if self.hover or self.focused else MUTED)
+        self.coords(self.knob, x, mid)
+        self.itemconfigure(self.knob, image=self.face(self.value, lambda: moon(round(h * 0.75), self.value / self.top)))
+        self.coords(self.ring, x, mid)
+        ring = self.face("ring", lambda: slab(h, h, self.unit, rgb(GROUND), mid / self.unit - 3, True))
+        self.itemconfigure(self.ring, state="normal" if self.focused else "hidden", image=ring)
+
+
+class Switch(Control):
+    def __init__(self, parent, on, command):
+        super().__init__(parent, "45p", "24p")
+        self.on, self.command = on, command
+        self.back, self.knob = self.create_image(0, 0, anchor="nw"), self.create_image(0, 0)
+        for event in ("<ButtonRelease-1>", "<space>", "<Return>"):
+            self.bind(event, lambda _: self.flip())
+        self.draw()
+
+    def flip(self):
+        self.draw(on=not self.on)
+        self.command(self.on)
+
+    def draw(self, **state):
+        self.__dict__.update(state)
+        w, h = self.size
+        fill = mix(rgb(LINE if self.on else RAISED), (255, 255, 255), 0.14 * self.hover)
+        self.itemconfigure(self.back, image=self.face((fill, self.focused), lambda: slab(
+            w, h, self.unit, fill, h / 2 / self.unit - 3, self.focused)))
+        self.coords(self.knob, w - h / 2 if self.on else h / 2, h / 2)
+        self.itemconfigure(self.knob, image=self.face(self.on, lambda: moon(round(h * 0.62), float(self.on))))
+
+
+def tint(window, color):
+    """Title bar ikut warna jendela. Windows 10 hanya mengenal mode gelap (20), warna bebas (35) mulai Windows 11."""
+    r, g, b = rgb(color)
+    for attribute, value in ((20, 1), (35, r | g << 8 | b << 16)):
+        dwm.DwmSetWindowAttribute(int(window.wm_frame(), 16), attribute, C.byref(C.c_int(value)), 4)
 
 
 def dark_title(window):
     window.update_idletasks()
-    # 20 = DWMWA_USE_IMMERSIVE_DARK_MODE; Windows lama mengabaikannya
-    C.WinDLL("dwmapi").DwmSetWindowAttribute(W.HWND(int(window.wm_frame(), 16)), 20, C.byref(C.c_int(1)), 4)
+    tint(window, GROUND)
 
 
 class Editor(tk.Toplevel):
@@ -577,18 +678,18 @@ class Editor(tk.Toplevel):
         except UnicodeDecodeError:
             self.encoding, text = "latin-1", raw.decode("latin-1")  # semua byte asli tetap utuh saat disimpan lagi
         self.newline = "\r\n" if b"\r\n" in raw else "\n"
-        super().__init__(app, bg=NIGHT)
+        super().__init__(app, bg=GROUND)
         self.withdraw()
         self.app, self.path = app, path
         self.title(Path(path).name)
         px = self.winfo_pixels
         self.geometry(f"{px('480p')}x{px('420p')}")
         self.minsize(px("300p"), px("200p"))
-        bar = tk.Frame(self, bg=NIGHT, padx="12p", pady="10p")
+        bar = tk.Frame(self, bg=GROUND, padx="12p", pady="10p")
         bar.pack(fill="x")
         self.save_button = Button(bar, "120p", self.save)
         self.save_button.pack(side="left")
-        self.line = tk.Label(bar, bg=NIGHT, fg=MUTED, font=("Segoe UI", 10))
+        self.line = tk.Label(bar, bg=GROUND, fg=MUTED, font=("Segoe UI", 10))
         self.line.pack(side="right")
         self.text = tk.Text(self, bg=DEEP, fg=TEXT, insertbackground=TEXT, font=("Consolas", 11), bd=0, padx="12p",
                             pady="10p", highlightthickness=0, selectbackground=MUTED, selectforeground=DEEP,
@@ -644,56 +745,58 @@ class Editor(tk.Toplevel):
 
 class Settings(tk.Toplevel):
     def __init__(self, app):
-        super().__init__(app, bg=NIGHT, padx="18p", pady="14p")
+        super().__init__(app, bg=GROUND, padx="20p", pady="16p")
         self.withdraw()
-        self.app = app
+        self.app, self.waiting = app, False
         self.title("Pengaturan")
         self.resizable(False, False)
         self.columnconfigure(0, weight=1)
-        self.hotkey_button = self.option(0, "Tombol start/stop", self.capture)
-        self.switch(1, "Jitter dan tarikan aktif saat", "both", ("Klik kiri", "Klik kiri + kanan"))
-        self.switch(2, "Bunyi saat start dan stop", "sound")
+        self.hotkey_button = Button(self, "110p", self.capture)
+        self.text("Tombol start/stop").grid(row=0, sticky="w")
+        self.hotkey_button.grid(row=0, column=1, columnspan=2, sticky="e")
+        self.switch(1, "Jitter dan tarikan hanya saat klik kiri + kanan", "both")
+        self.switch(2, "Bunyi saat start dan stop", "sound", gap="12p")
         self.switch(3, "Sembunyikan ke tray saat diminimalkan", "to_tray")
-        self.switch(4, "Rekam juga ketikan huruf dan angka", "typing")
-        tk.Label(self, text="Ganti script otomatis", bg=NIGHT, fg=TEXT, font=("Segoe UI Semibold", 11)).grid(
-            row=5, columnspan=2, sticky="w", pady=("14p", 0))
-        self.note = tk.Label(self, text="Script langsung terpilih saat aplikasinya dibuka.", bg=NIGHT, fg=MUTED,
-                             font=("Segoe UI", 10))
-        self.note.grid(row=6, columnspan=2, sticky="w")
-        self.rules = tk.Frame(self, bg=NIGHT)
-        self.rules.grid(row=7, columnspan=2, sticky="ew")
+        self.switch(4, "Rekam juga ketikan huruf dan angka", "typing", gap="12p")
+        self.text("Ganti script otomatis", font=("Segoe UI Semibold", 12)).grid(
+            row=5, columnspan=3, sticky="w", pady=("20p", 0))
+        self.note = self.text("Script langsung terpilih saat aplikasinya dibuka.", fg=MUTED)
+        self.note.grid(row=6, columnspan=3, sticky="w")
+        self.rules = tk.Frame(self, bg=GROUND)
+        self.rules.grid(row=7, columnspan=3, sticky="ew", pady="4p")
         self.rules.columnconfigure(0, weight=1)
-        add = Button(self, "210p", self.add_rule)
-        add.show("Pasangkan script ini ke aplikasi", RAISED)
-        add.grid(row=8, columnspan=2, sticky="w", pady=("6p", 0))
+        add = Button(self, "200p", self.add_rule)
+        add.show("Pasangkan script ini ke aplikasi")
+        add.grid(row=8, columnspan=3, sticky="w")
         self.draw_rules()
         self.sync()
         self.protocol("WM_DELETE_WINDOW", self.close)
+        self.bind("<Escape>", lambda _: self.waiting or self.close())  # saat menunggu tombol, Escape hanya membatalkan
         dark_title(self)
         self.deiconify()
         self.focus_set()
 
-    def option(self, row, label, command):
-        tk.Label(self, text=label, bg=NIGHT, fg=TEXT, font=("Segoe UI", 10)).grid(row=row, sticky="w")
-        button = Button(self, "120p", command)
-        button.grid(row=row, column=1, padx=("18p", 0), pady="2p")
-        return button
+    def text(self, text, parent=None, fg=TEXT, font=("Segoe UI", 10)):
+        return tk.Label(parent or self, text=text, bg=GROUND, fg=fg, font=font)
 
-    def switch(self, row, label, name, texts=("Mati", "Nyala")):
-        def flip():
-            setattr(self.app, name, not getattr(self.app, name))
-            button.show(texts[getattr(self.app, name)], RAISED)
-        button = self.option(row, label, flip)
-        button.show(texts[getattr(self.app, name)], RAISED)
+    def switch(self, row, label, name, gap=0):
+        def change(on):
+            setattr(self.app, name, on)
+            state["text"] = "Nyala" if on else "Mati"
+        state = self.text("", fg=MUTED)
+        change(getattr(self.app, name))
+        self.text(label).grid(row=row, sticky="w", pady=(gap, 0))
+        state.grid(row=row, column=1, sticky="e", padx=("24p", "2p"), pady=(gap, 0))
+        Switch(self, getattr(self.app, name), change).grid(row=row, column=2, pady=(gap, 0))
 
     def capture(self):
         self.app.capturing = True
 
     def sync(self):  # tombolnya ditangkap di thread listen, yang tidak boleh menyentuh widget
-        if self.app.settings in (self, None):
-            text = "Tekan tombol…" if self.app.capturing else self.app.hotkey.upper()
-            self.hotkey_button.show(text, MOON if self.app.capturing else RAISED)
-            self.app.after(100, self.poll)
+        self.waiting = self.app.capturing
+        self.hotkey_button.show("Tekan tombol…" if self.waiting else self.app.hotkey.upper(),
+                                MOON if self.waiting else RAISED)
+        self.app.after(100, self.poll)
 
     def poll(self):
         if self.app.settings is self:
@@ -722,11 +825,12 @@ class Settings(tk.Toplevel):
         for child in self.rules.winfo_children():
             child.destroy()
         for row, (exe, path) in enumerate(self.app.rules.items()):
-            tk.Label(self.rules, text=f"{exe}: {Path(path).name}", bg=NIGHT, fg=TEXT, font=("Segoe UI", 10)).grid(
-                row=row, sticky="w")
-            button = Button(self.rules, "60p", lambda exe=exe: self.remove_rule(exe))
-            button.show("Hapus", RAISED)
-            button.grid(row=row, column=1, pady="2p")
+            self.text(f"{exe}: {Path(path).name}", self.rules).grid(row=row, sticky="w")
+            button = Button(self.rules, "56p", lambda exe=exe: self.remove_rule(exe))
+            button.show("Hapus")
+            button.grid(row=row, column=1)
+        if not self.app.rules:
+            self.rules["height"] = 1  # Frame yang isinya dihapus tidak mengecil sendiri
 
     def remove_rule(self, exe):
         del self.app.rules[exe]
@@ -750,56 +854,64 @@ class App(tk.Tk):
         self.newest = VERSION
         self.lines = collections.deque(maxlen=300)
         self.title(f"Macro Lua v{VERSION}" if VERSION else "Macro Lua")
-        self.configure(bg=NIGHT)
+        self.configure(bg=GROUND)
         px = self.winfo_pixels  # ukuran dalam poin ("18p") ikut membesar di layar 125%, 150%, dst.
-        self.geometry(f"{px('420p')}x{px('390p')}")
-        self.minsize(px("390p"), px("310p"))
-        self.moons, self.phase = [moon(px("48p"), t / 4) for t in range(5)], 0
-        self.iconphoto(True, self.moons[-1])
+        self.geometry(f"{px('440p')}x{px('450p')}")
+        self.minsize(px("400p"), px("360p"))
+        self.badge = moon(px("36p"), 1)
+        self.iconphoto(True, self.badge)
+        animated = W.BOOL(True)
+        u32.SystemParametersInfoW(0x1042, 0, C.byref(animated), 0)  # "Efek animasi" di Pengaturan Windows
+        self.animated, self.step, self.gliding, self.moons = bool(animated), 0, False, {}
 
-        top = tk.Frame(self, bg=NIGHT, padx="18p", pady="18p")
-        top.pack(fill="x")
-        top.columnconfigure(1, weight=1)
-        self.moon = tk.Label(top, bg=NIGHT, image=self.moons[0])
-        self.moon.grid(rowspan=2, padx=(0, "14p"))
-        self.headline = tk.Label(top, bg=NIGHT, fg=TEXT, font=("Segoe UI Semibold", 17), anchor="w")
-        self.headline.grid(row=0, column=1, sticky="sew")
-        self.detail = tk.Label(top, bg=NIGHT, fg=MUTED, font=("Segoe UI", 10), anchor="w")
-        self.detail.grid(row=1, column=1, sticky="new")
-        self.update_button = Button(top, "75p", self.start_update)
-        self.update_button.grid(row=0, column=2)
-        self.notice = tk.Label(top, bg=NIGHT, fg=MOON, font=("Segoe UI", 9))
-        self.notice.grid(row=1, column=2, sticky="n")
-        bar = tk.Frame(top, bg=NIGHT)
-        bar.grid(row=2, columnspan=3, sticky="w", pady=("14p", 0))
-        self.main_button = Button(bar, "120p", lambda: self.toggle() if self.ready() or self.running() or self.recorder
-                                  else self.choose())
-        self.record_button = Button(bar, "75p", self.record)
-        settings_button = Button(bar, "90p", self.open_settings)
-        settings_button.show("Pengaturan", RAISED)
-        for column, button in enumerate((self.main_button, self.record_button, settings_button)):
-            button.grid(row=0, column=column, padx=(0, "6p"))
-        files = tk.Frame(top, bg=NIGHT)
-        files.grid(row=3, columnspan=3, sticky="w", pady=("6p", 0))
-        self.file_button = Button(files, "90p", self.choose)
-        self.edit_button = Button(files, "75p", self.edit)
-        self.edit_button.show("Edit", RAISED)
-        new_button = Button(files, "90p", self.new_script)
-        new_button.show("Script baru", RAISED)
-        for column, button in enumerate((self.file_button, self.edit_button, new_button)):
-            button.grid(row=0, column=column, padx=(0, "6p"))
+        # Langit: status dan satu tombol utama
+        self.sky = tk.Canvas(self, height="140p", bg=SKY, highlightthickness=0)
+        self.sky.pack(fill="x")
+        self.stars = [self.sky.create_oval(0, 0, 0, 0, width=0) for _ in STARS]
+        self.moon = self.sky.create_image(0, 0)
+        self.headline = self.sky.create_text(px("20p"), px("16p"), anchor="nw", font=("Segoe UI Semibold", 21))
+        self.detail = self.sky.create_text(px("21p"), px("50p"), anchor="nw", fill=MUTED, font=("Segoe UI", 10))
+        self.main_button = Button(self.sky, "138p", lambda: self.toggle() if self.ready() or self.running()
+                                  or self.recorder else self.choose(), height="38p", radius=22,
+                                  font=("Segoe UI Semibold", 12))
+        self.sky.create_window(px("18p"), px("82p"), anchor="nw", window=self.main_button)
+        self.sky.bind("<Configure>", lambda _: self.draw_sky())
+
+        # Tanah: alat untuk script, lalu jitter dan tarikan
+        tools = tk.Frame(self, bg=GROUND)
+        tools.pack(fill="x", padx="18p", pady=("12p", 0))
+        self.file_button = Button(tools, "80p", self.choose)
+        self.edit_button = Button(tools, "56p", self.edit)
+        self.edit_button.show("Edit")
+        new_button = Button(tools, "86p", self.new_script)
+        new_button.show("Script baru")
+        self.record_button = Button(tools, "64p", self.record)
+        for column, button in enumerate((self.file_button, self.edit_button, new_button, self.record_button)):
+            button.grid(row=0, column=column)
         self.file_button.grid_remove()
         self.edit_button.grid_remove()
-        knobs = tk.Frame(top, bg=NIGHT)
-        knobs.grid(row=4, columnspan=3, sticky="w", pady=("12p", 0))
+        knobs = tk.Frame(self, bg=GROUND)
+        knobs.pack(fill="x", padx="20p", pady=("16p", "14p"))
         for row, (name, label) in enumerate((("jitter", "Jitter"), ("pull", "Tarik ke bawah"))):
-            amount = tk.Label(knobs, bg=NIGHT, fg=MUTED, font=("Segoe UI", 10))
+            amount = tk.Label(knobs, bg=GROUND, fg=MUTED, font=("Segoe UI", 10))
             self.set_amount(name, amount, getattr(self, name))
-            tk.Label(knobs, text=label, bg=NIGHT, fg=TEXT, font=("Segoe UI", 10)).grid(row=row, sticky="w", pady="2p")
-            ttk.Scale(knobs, from_=0, to=20, value=getattr(self, name), length=px("135p"),
-                      command=lambda value, name=name, amount=amount: self.set_amount(name, amount, value)).grid(
-                row=row, column=1, padx="10p")
+            tk.Label(knobs, text=label, bg=GROUND, fg=TEXT, font=("Segoe UI", 10)).grid(row=row, sticky="w")
+            Slider(knobs, getattr(self, name), lambda value, name=name, amount=amount:
+                   self.set_amount(name, amount, value)).grid(row=row, column=1, padx="8p")
             amount.grid(row=row, column=2, sticky="w")
+        self.trigger = tk.Label(knobs, bg=GROUND, fg=MUTED, font=("Segoe UI", 9))
+        self.trigger.grid(row=2, column=1, columnspan=2, sticky="w", padx="19p")
+
+        # Kaki: hal yang jarang disentuh
+        foot = tk.Frame(self, bg=GROUND)
+        foot.pack(side="bottom", fill="x", padx="11p", pady="4p")
+        self.update_button = Button(foot, "52p", self.start_update)
+        self.update_button.pack(side="left")
+        self.notice = tk.Label(foot, bg=GROUND, fg=MOON, font=("Segoe UI", 9))
+        self.notice.pack(side="left", padx="4p")
+        settings_button = Button(foot, "70p", self.open_settings)
+        settings_button.show("Pengaturan", GROUND)
+        settings_button.pack(side="right")
 
         style = ttk.Style(self)
         style.theme_use("clam")  # scrollbar bawaan Windows tidak bisa digelapkan
@@ -809,13 +921,9 @@ class App(tk.Tk):
                         lightcolor=RAISED, darkcolor=RAISED)
         hidden = [("disabled", DEEP)]  # "disabled" = semua isi log sudah terlihat
         style.map("Vertical.TScrollbar", background=hidden, lightcolor=hidden, darkcolor=hidden)
-        style.configure("Horizontal.TScale", gripcount=0, troughcolor=DEEP, bordercolor=DEEP, background=MUTED,
-                        lightcolor=MUTED, darkcolor=MUTED)
-        lit = [("focus", MOON), ("active", TEXT)]
-        style.map("Horizontal.TScale", background=lit, lightcolor=lit, darkcolor=lit)
         log = tk.Frame(self, bg=DEEP)
         log.pack(fill="both", expand=True)
-        self.output = tk.Text(log, height=1, bg=DEEP, fg=TEXT, font=("Consolas", 10), bd=0, padx="18p", pady="12p",
+        self.output = tk.Text(log, height=1, bg=DEEP, fg=TEXT, font=("Consolas", 10), bd=0, padx="20p", pady="12p",
                               spacing3="2p", highlightthickness=1, highlightbackground=DEEP, highlightcolor=MUTED,
                               selectbackground=MUTED, selectforeground=DEEP)
         scroll = ttk.Scrollbar(log, command=self.output.yview)
@@ -823,8 +931,7 @@ class App(tk.Tk):
         self.output.pack(fill="both", expand=True)
         self.output.tag_configure("error", foreground=ERROR)
         self.output.tag_configure("hint", foreground=MUTED)
-        self.output.insert("end", "Pesan dari script muncul di sini.\n"
-                                  "Pemicu jitter dan tarikan bisa diganti di Pengaturan.", "hint")
+        self.output.insert("end", "Pesan dari script muncul di sini.", "hint")
         self.output.configure(state="disabled", yscrollcommand=scroll.set)
 
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -833,6 +940,7 @@ class App(tk.Tk):
         self.tick()
         dark_title(self)
         self.deiconify()
+        self.after(300, self.prepare)
         frame = int(self.wm_frame(), 16)
         self.icon = (u32.SendMessageW(frame, 0x7F, 0, 0) or u32.GetClassLongPtrW(frame, -34)  # ikon jendela ini
                      or u32.LoadIconW(None, 32512))  # ikon bawaan Windows
@@ -948,9 +1056,8 @@ class App(tk.Tk):
         return bool(self.path or self.jitter or self.pull)
 
     def set_amount(self, name, label, value):
-        size = round(float(value))
-        setattr(self, name, size)
-        label["text"] = f"{size} px" if size else "Mati"
+        setattr(self, name, value)
+        label["text"] = f"{value} px" if value else "Mati"
 
     def start_update(self):
         if not self.updating:
@@ -978,26 +1085,63 @@ class App(tk.Tk):
         else:
             self.lines.append("Pilih file .lua atau geser jitter/tarikan dulu.")
 
-    def show(self, running, path, failed, ready, updating, newest, recording, hotkey):
-        self.update_button.show("Tunggu…" if updating else "Update", RAISED)
+    def show(self, running, path, failed, ready, updating, newest, recording, hotkey, both):
+        self.update_button.show("Tunggu…" if updating else "Update", MOON if newest > VERSION else GROUND)
         self.notice["text"] = f"v{newest} tersedia" if newest > VERSION else ""
-        self.record_button.show("Batal" if recording else "Rekam", RAISED)
-        self.file_button.show("Ganti file" if self.path else "Pilih .lua", RAISED)
+        self.record_button.show("Batal" if recording else "Rekam")
+        self.file_button.show("Ganti file" if self.path else "Pilih .lua")
         (self.file_button.grid if running or ready else self.file_button.grid_remove)()
         if self.path:
             self.edit_button.grid()
+        self.trigger["text"] = f"Bekerja selama klik kiri{' + kanan' if both else ''} ditahan"
         if recording:
-            self.headline["text"], self.detail["text"] = "Sedang merekam", "Pakai mouse dan shortcut seperti biasa"
+            headline, detail = "Sedang merekam", "Pakai mouse dan shortcut seperti biasa"
             self.main_button.show(f"Selesai ({hotkey.upper()})", MOON)
         elif running or ready:
+            headline = "Macro berjalan" if running else "Berhenti karena error" if failed else "Siap dijalankan"
             name = Path(path).name if path else "Tanpa script"
-            self.headline["text"] = ("Macro berjalan" if running else
-                                     "Berhenti karena error" if failed else "Siap dijalankan")
-            self.detail["text"] = name if len(name) <= 40 else f"{name[:24]}…{name[-14:]}"
+            detail = name if len(name) <= 40 else f"{name[:24]}…{name[-14:]}"
             self.main_button.show(f"{'Stop' if running else 'Start'} ({hotkey.upper()})", TEXT if running else MOON)
         else:
-            self.headline["text"], self.detail["text"] = "Pilih script Lua", "Belum ada file yang dipilih"
+            headline, detail = "Pilih script Lua", "Belum ada file yang dipilih"
             self.main_button.show("Pilih file .lua", MOON)
+        self.sky.itemconfigure(self.headline, text=headline, fill=ERROR if failed and not running else TEXT)
+        self.sky.itemconfigure(self.detail, text=detail)
+        self.draw_sky()
+
+    def moon_at(self, level, eclipse):  # level 0 (sabit) sampai 4 (purnama)
+        if (level, eclipse) not in self.moons:
+            self.moons[level, eclipse] = moon(self.winfo_pixels("124p"), level / 4, ECLIPSE if eclipse else MOON, 0.35)
+        return self.moons[level, eclipse]
+
+    def prepare(self, level=1):  # fase lain digambar setelah jendela tampil, supaya app cepat terbuka
+        self.moon_at(level, False)
+        if level < 4:
+            self.after(50, self.prepare, level + 1)
+
+    def draw_sky(self):
+        t, width, pt = self.step / STEPS, self.sky.winfo_width(), self.winfo_fpixels("1p")
+        eclipse = bool(self.recorder)
+        sky = mix(rgb(SKY), rgb(MOONLIT), 0 if eclipse else t)
+        color = "#%02x%02x%02x" % sky
+        self.sky["bg"] = self.main_button["bg"] = color
+        star = "#%02x%02x%02x" % mix(rgb(MUTED), sky, 0 if eclipse else t)
+        for item, (x, y, r) in zip(self.stars, STARS):
+            self.sky.coords(item, x * width - r * pt, (y - r) * pt, x * width + r * pt, (y + r) * pt)
+            self.sky.itemconfigure(item, fill=star)
+        rise = t * t * (3 - 2 * t)
+        self.sky.coords(self.moon, width - 84 * pt, (124 - 56 * rise) * pt)
+        self.sky.itemconfigure(self.moon, image=self.moon_at(round(t * 4), eclipse))
+        tint(self, color)
+
+    def glide(self):
+        """Bulan naik saat macro mulai atau merekam, dan turun saat berhenti. Sekali jalan, 0,3 detik."""
+        goal = STEPS if self.running() or self.recorder else 0
+        self.gliding = self.step != goal
+        if self.gliding:
+            self.step = self.step + (1 if goal > self.step else -1) if self.animated else goal
+            self.draw_sky()
+            self.after(25, self.glide)
 
     def refresh(self):
         if self.restart:
@@ -1020,16 +1164,14 @@ class App(tk.Tk):
         running = self.running()
         state = (running, macro.path if running else self.path,
                  bool(macro and macro.failed and macro.path == self.path), self.ready(), self.updating,
-                 self.newest, bool(self.recorder), self.hotkey)
+                 self.newest, bool(self.recorder), self.hotkey, self.both)
         if state != self.shown:
             if self.sound and self.shown and running != self.shown[0]:
                 threading.Thread(target=winsound.Beep, args=(880 if running else 440, 90), daemon=True).start()
             self.shown = state
             self.show(*state)
-        goal = len(self.moons) - 1 if running else 0
-        if self.phase != goal:
-            self.phase += 1 if goal > self.phase else -1
-            self.moon["image"] = self.moons[self.phase]
+        if not self.gliding:
+            self.glide()
         if self.lines:
             self.output["state"] = "normal"
             if self.output.tag_ranges("hint"):
