@@ -10,7 +10,7 @@ Aplikasi Windows untuk menjalankan macro mouse dan keyboard dari script Lua. Nam
 ## Cara pakai
 
 1. Download dan buka `MacroLua.exe`.
-2. Klik **Pilih file .lua**. Kalau belum punya script, coba [`contoh.lua`](contoh.lua), atau buat sendiri lewat **Buat Script Baru**.
+2. Klik **Pilih script**, lalu tambahkan file `.lua` milikmu atau ambil satu dari **Dari pengguna lain**. Klik **Pakai script ini**. Kalau mau menulis sendiri, klik **Buat Script Baru**.
 3. Tekan **F8** untuk start, dan F8 lagi untuk stop. F8 juga berfungsi saat aplikasi lain sedang dibuka, dan bisa diganti di **Pengaturan**.
 
 Kalau aplikasi atau game tujuannya berjalan sebagai administrator, jalankan `MacroLua.exe` sebagai administrator juga.
@@ -18,7 +18,9 @@ Kalau aplikasi atau game tujuannya berjalan sebagai administrator, jalankan `Mac
 ## Fitur
 
 - **Script Lua**: klik, gerakan mouse, scroll, dan tombol keyboard, dengan pemicu dari tombol mouse atau keyboard.
-- **Editor bawaan**: **Buat Script Baru** membuat file dari contoh singkat, dan tombol **Edit** membuka script di dalam aplikasi. Simpan dengan Ctrl+S, dan macro yang sedang berjalan langsung memakai isi yang baru.
+- **Galeri script**: file `.lua` cukup ditambahkan sekali, lalu tinggal dipilih dari daftar **Script saya**. Tab **Dari pengguna lain** berisi script yang dibagikan orang lain dan sudah disetujui pemilik repo ini.
+- **Editor bawaan**: **Buat Script Baru** membuat script dari contoh singkat, dan tombol **Edit** membukanya di dalam aplikasi, lengkap dengan nomor baris dan warna kode. Simpan dengan Ctrl+S, dan macro yang sedang berjalan langsung memakai isi yang baru.
+- **Cek error**: baris yang salah tulis atau memanggil fungsi yang tidak dikenal ditandai di editor. Script yang salah tulis tidak akan dijalankan, dan log menyebut baris mana yang harus diperbaiki.
 - **Jitter**: mouse bergetar horizontal dan vertikal selama pemicunya ditahan, 0 sampai 20 px dengan langkah 0,5.
 - **Tarik ke bawah**: kursor turun perlahan selama pemicunya ditahan, 0 sampai 20 px per 20 ms dengan langkah 0,1. Untuk angka yang pas, arahkan mouse ke slidernya lalu putar roda mouse, atau pakai tombol panah.
 - **Lepas script**: tombol ini membuat profil berjalan tanpa script, misalnya untuk memakai klik otomatis saja. File `.lua`-nya tidak terhapus.
@@ -40,7 +42,15 @@ Jitter, Tarik ke bawah, dan Klik otomatis bisa dipakai tanpa file Lua.
 | Bunyi saat start dan stop | Nyala |
 | Sembunyikan ke system tray saat diminimalkan | Mati |
 
-Profil dan semua pengaturan tersimpan di `%APPDATA%\MacroLua\settings.json`, jadi tidak hilang saat aplikasi ditutup atau di-update.
+Profil dan semua pengaturan tersimpan di `%APPDATA%\MacroLua\settings.json`, dan isi **Script saya** di folder `scripts` di sebelahnya. Keduanya tidak hilang saat aplikasi ditutup atau di-update.
+
+## Membagikan script
+
+1. Buka **Galeri**, pilih script di **Script saya**, lalu klik **Bagikan**.
+2. Isi nama script, namamu, dan kegunaannya. Browser terbuka di halaman GitHub yang sudah terisi.
+3. Login ke GitHub, klik **Propose changes**, lalu **Create pull request**. Kalau GitHub meminta fork, setujui saja.
+
+Script tampil di **Dari pengguna lain** setelah disetujui. Script, nama yang kamu isi, dan akun GitHub-mu bisa dilihat semua orang.
 
 ## Contoh script
 
@@ -84,13 +94,13 @@ Belum didukung: `PlayMacro`, tombol M, tombol G, dan pengaturan DPI.
 ## Risiko
 
 - **Ban di game online.** Jitter, tarikan ke bawah, dan auto click termasuk hal yang dicari anti-cheat. Aplikasi ini tidak menyembunyikan diri dari anti-cheat. Cek aturan game-nya, dan risikonya kamu tanggung sendiri.
-- **Script dari orang lain.** Script tidak bisa membuka file atau internet secara langsung, tetapi bisa menekan tombol dan mengklik apa saja atas namamu. Baca isinya dulu, dan jangan jalankan script yang tidak kamu pahami.
+- **Script dari orang lain.** Script tidak bisa membuka file atau internet secara langsung, tetapi bisa menekan tombol dan mengklik apa saja atas namamu. Ini berlaku juga untuk script di galeri. Baca isinya dulu, dan jangan jalankan script yang tidak kamu pahami.
 - **Peringatan Windows atau antivirus.** Exe ini belum bertanda tangan digital, jadi Windows bisa menampilkan "Windows protected your PC". Download hanya dari halaman [Releases](https://github.com/Riyadhilll/MacroLua/releases) repo ini. Kalau ragu, jalankan dari kode sumbernya.
 - **Masih dikembangkan.** Bisa ada bug. Kalau macro tidak terkendali, tekan tombol start/stop (awalnya **F8**).
 
 ### Privasi
 
-Selama terbuka, aplikasi membaca tombol mouse dan keyboard untuk mengenali tombol start/stop dan pemicu macro. Tombol yang ditekan tidak disimpan dan tidak dikirim ke mana pun. Kalau ganti profil otomatis dipakai, aplikasi juga membaca nama aplikasi yang sedang aktif. Aplikasi hanya terhubung ke GitHub, untuk mengecek dan mengunduh versi baru.
+Selama terbuka, aplikasi membaca tombol mouse dan keyboard untuk mengenali tombol start/stop dan pemicu macro. Tombol yang ditekan tidak disimpan dan tidak dikirim ke mana pun. Kalau ganti profil otomatis dipakai, aplikasi juga membaca nama aplikasi yang sedang aktif. Aplikasi hanya terhubung ke GitHub, untuk mengecek dan mengunduh versi baru, serta memuat galeri saat tab **Dari pengguna lain** dibuka. Script-mu tidak terkirim kecuali kamu membagikannya sendiri lewat browser.
 
 ## Menjalankan dari kode sumber
 
