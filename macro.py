@@ -8,7 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 from urllib.request import urlopen
 from lupa.lua51 import LuaRuntime
 
-VERSION = "9.1"  # nama versi yang dilihat pengguna, ganti di sini sebelum rilis
+VERSION = "1"  # nama versi yang dilihat pengguna, ganti di sini sebelum rilis
 # Dua baris ini diisi otomatis oleh .github/workflows/release.yml. BUILD selalu naik, dan dipakai untuk mengecek update.
 REPO = ""
 BUILD = 0
@@ -147,7 +147,7 @@ def load_settings():
     rules = {}
     for exe, name in values["rules"].items():
         if isinstance(name, str) and name.lower().endswith(".lua") and name not in profiles:
-            profiles[Path(exe).stem] = current | {"path": name}  # sampai v9, aturannya langsung menunjuk file
+            profiles[Path(exe).stem] = current | {"path": name}  # di versi lama, aturannya langsung menunjuk file
             name = Path(exe).stem
         if isinstance(name, str) and name in profiles:
             rules[exe] = name
@@ -936,8 +936,8 @@ class App(tk.Tk):
         self.file_button = Button(tools, "80p", self.choose)
         self.edit_button = Button(tools, "56p", self.edit)
         self.edit_button.show("Edit")
-        self.drop_button = Button(tools, "56p", self.drop)
-        self.drop_button.show("Lepas")
+        self.drop_button = Button(tools, "84p", self.drop)
+        self.drop_button.show("Lepas script")
         new_button = Button(tools, "118p", self.new_script)
         new_button.show("Buat Script Baru")
         for column, button in enumerate((self.file_button, self.edit_button, self.drop_button, new_button)):

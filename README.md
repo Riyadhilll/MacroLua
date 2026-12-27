@@ -21,7 +21,7 @@ Kalau aplikasi atau game tujuannya berjalan sebagai administrator, jalankan `Mac
 - **Editor bawaan**: **Buat Script Baru** membuat file dari contoh singkat, dan tombol **Edit** membuka script di dalam aplikasi. Simpan dengan Ctrl+S, dan macro yang sedang berjalan langsung memakai isi yang baru.
 - **Jitter**: mouse bergetar horizontal dan vertikal selama pemicunya ditahan, 0 sampai 20 px dengan langkah 0,5.
 - **Tarik ke bawah**: kursor turun perlahan selama pemicunya ditahan, 0 sampai 20 px per 20 ms dengan langkah 0,1. Untuk angka yang pas, arahkan mouse ke slidernya lalu putar roda mouse, atau pakai tombol panah.
-- **Lepas script**: tombol **Lepas** membuat profil berjalan tanpa script, misalnya untuk memakai klik otomatis saja. File `.lua`-nya tidak terhapus.
+- **Lepas script**: tombol ini membuat profil berjalan tanpa script, misalnya untuk memakai klik otomatis saja. File `.lua`-nya tidak terhapus.
 - **Klik otomatis**: 1 sampai 20 klik kiri per detik, selama pemicunya ditahan atau jalan terus.
 - **Profil**: script, slider, dan pemicunya tersimpan sebagai satu paket bernama. Pilih dari tombol **Profil** di sebelah Start. Perubahan langsung tersimpan ke profil yang sedang dipakai.
 - **Ganti profil otomatis**: pasangkan profil ke sebuah aplikasi, dan profil itu terpilih sendiri saat aplikasinya dibuka.
