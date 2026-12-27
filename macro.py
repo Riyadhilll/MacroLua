@@ -1,11 +1,10 @@
 # macro.py: jalankan script Lua gaya Logitech G HUB di mouse apa pun
 # Windows 64-bit, Python 3.11+  |  pip install lupa  |  python macro.py
-import bisect, collections, contextlib, ctypes as C, hashlib, itertools, json, math, os, queue, re, struct, subprocess
-import sys, threading, time, tkinter as tk, webbrowser, winsound, zlib
+import bisect, collections, contextlib, ctypes as C, hashlib, json, math, os, queue, re, struct, subprocess, sys
+import threading, time, tkinter as tk, winsound, zlib
 from ctypes import wintypes as W
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from urllib.parse import urlencode
 from urllib.request import urlopen
 from lupa.lua51 import LuaRuntime, LuaSyntaxError
 
@@ -15,7 +14,6 @@ REPO = ""
 BUILD = 0
 
 SETTINGS = Path(os.environ.get("APPDATA", Path.home())) / "MacroLua" / "settings.json"
-SCRIPTS = SETTINGS.parent / "scripts"  # isi "Script saya" di galeri
 PROFILE = dict(path="", jitter=0, pull=0, clicks=0, both=False, free=False)  # isi satu profil
 DEFAULTS = PROFILE | dict(profile="Utama", profiles={}, rules={}, hotkey="f8", sound=True, to_tray=False)
 UNITS = dict(jitter="px", pull="px", clicks="klik/dtk")
@@ -737,10 +735,10 @@ def dark_title(window):
 
 
 class Code(tk.Frame):
-    """Kotak kode Lua dengan nomor baris dan warna, dipakai editor dan galeri. changed() dipanggil saat isinya
-    berubah, checked(masalah) setelah pengguna berhenti mengetik setengah detik."""
+    """Kotak kode Lua dengan nomor baris dan warna. changed() dipanggil saat isinya berubah, checked(masalah)
+    setelah pengguna berhenti mengetik setengah detik."""
 
-    def __init__(self, parent, changed=None, checked=None):
+    def __init__(self, parent, changed, checked):
         super().__init__(parent, bg=DEEP)
         self.changed, self.checked, self.painted, self.still = changed, checked, "", 0
         look = dict(bg=DEEP, font=("Consolas", 11), bd=0, pady="10p", highlightthickness=0, wrap="none")
@@ -769,7 +767,6 @@ class Code(tk.Frame):
         return self.text.get("1.0", "end-1c")
 
     def load(self, source):
-        self.text.configure(state="normal")
         self.text.replace("1.0", "end", source)
         self.text.mark_set("insert", "1.0")
         self.text.see("1.0")
@@ -782,7 +779,7 @@ class Code(tk.Frame):
         self.still += 1
         if self.source() != self.painted:
             self.paint()
-        elif self.still == 4 and self.checked:
+        elif self.still == 4:
             self.checked(self.mark())
 
     def paint(self):
@@ -806,8 +803,7 @@ class Code(tk.Frame):
             if places:
                 self.text.tag_add(tag, *places)
         self.text.tag_remove("wrong", "1.0", "end")
-        if self.changed:
-            self.changed()
+        self.changed()
 
     def mark(self):
         """Cek isinya dan tandai baris yang bermasalah."""
@@ -887,333 +883,46 @@ class Editor(tk.Toplevel):
 
 
 class Ask(tk.Toplevel):
-    """Formulir kecil. fields = {label: isi awal}, check(isian) mengembalikan pesan kalau ada yang salah.
-    Hasilnya daftar isian di answer, None kalau batal."""
+    """Minta satu nama. Hasilnya di answer, None kalau batal."""
 
-    def __init__(self, parent, title, fields, check, done="Simpan"):
-        super().__init__(parent, bg=GROUND, padx="20p", pady="16p")
+    def __init__(self, app, title, value, taken):
+        super().__init__(app, bg=GROUND, padx="20p", pady="16p")
         self.withdraw()
         self.title(title)
         self.resizable(False, False)
-        self.check, self.answer, self.entries = check, None, []
-        for label, value in fields.items():
-            tk.Label(self, text=label, bg=GROUND, fg=TEXT, font=("Segoe UI", 10)).pack(anchor="w")
-            entry = tk.Entry(self, width=36, bg=DEEP, fg=TEXT, insertbackground=TEXT, bd=0, font=("Segoe UI", 11),
-                             highlightthickness=1, highlightbackground=LINE, highlightcolor=TEXT,
-                             selectbackground=MUTED, selectforeground=DEEP)
-            entry.insert(0, value)
-            entry.pack(fill="x", ipady="4p", pady=("4p", "6p"))
-            entry.bind("<Return>", lambda _: self.submit())
-            self.entries.append(entry)
+        self.taken, self.answer = [name.lower() for name in taken], None
+        tk.Label(self, text="Nama profil", bg=GROUND, fg=TEXT, font=("Segoe UI", 10)).pack(anchor="w")
+        self.entry = tk.Entry(self, width=30, bg=DEEP, fg=TEXT, insertbackground=TEXT, bd=0, font=("Segoe UI", 11),
+                              highlightthickness=1, highlightbackground=LINE, highlightcolor=TEXT,
+                              selectbackground=MUTED, selectforeground=DEEP)
+        self.entry.insert(0, value)
+        self.entry.select_range(0, "end")
+        self.entry.pack(fill="x", ipady="4p", pady=("4p", "2p"))
         self.problem = tk.Label(self, bg=GROUND, fg=ERROR, font=("Segoe UI", 9))
         self.problem.pack(anchor="w")
         row = tk.Frame(self, bg=GROUND)
         row.pack(anchor="w", pady=("4p", 0))
-        for text, color, command in ((done, MOON, self.submit), ("Batal", RAISED, self.destroy)):
-            button = Button(row, "84p", command)
+        for text, color, command in (("Simpan", MOON, self.submit), ("Batal", RAISED, self.destroy)):
+            button = Button(row, "72p", command)
             button.show(text, color)
             button.pack(side="left")
+        self.entry.bind("<Return>", lambda _: self.submit())
         self.bind("<Escape>", lambda _: self.destroy())
-        self.transient(parent)
+        self.transient(app)
         dark_title(self)
-        self.geometry(f"+{parent.winfo_rootx() + 40}+{parent.winfo_rooty() + 80}")
+        self.geometry(f"+{app.winfo_rootx() + 40}+{app.winfo_rooty() + 80}")
         self.deiconify()
-        self.entries[0].select_range(0, "end")
-        self.entries[0].focus_set()
+        self.entry.focus_set()
         self.grab_set()
         self.wait_window()
 
     def submit(self):
-        values = [entry.get().strip() for entry in self.entries]
-        self.problem["text"] = self.check(values)
+        name = self.entry.get().strip()
+        self.problem["text"] = ("Namanya belum diisi." if not name else "Nama ini sudah dipakai."
+                                if name.lower() in self.taken else "Paling panjang 30 huruf." if len(name) > 30 else "")
         if not self.problem["text"]:
-            self.answer = values
+            self.answer = name
             self.destroy()
-
-
-def name_check(taken):
-    """Pengecek untuk Ask yang meminta satu nama baru."""
-    taken = [name.lower() for name in taken]
-
-    def check(values):
-        name = values[0]
-        return ("Namanya belum diisi." if not name else "Nama ini sudah dipakai." if name.lower() in taken else
-                "Paling panjang 30 huruf." if len(name) > 30 else "")
-    return check
-
-
-def safe(name):
-    """Nama file yang diterima Windows."""
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name).strip(" .")[:60]
-    return f"_{name}" if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name) else name or "script"
-
-
-def keep(name, data):
-    """Simpan ke folder script. Isi yang sama tidak digandakan, dan nama yang sudah dipakai file lain diberi nomor."""
-    SCRIPTS.mkdir(parents=True, exist_ok=True)
-    for number in itertools.count(1):
-        path = SCRIPTS / (f"{safe(name)}.lua" if number == 1 else f"{safe(name)} ({number}).lua")
-        if not path.exists():
-            path.write_bytes(data)
-            return path
-        if path.read_bytes() == data:
-            return path
-
-
-def about(source):
-    """Nama, Oleh, dan Deskripsi dari komentar di awal script."""
-    return dict(re.findall(r"^--[ \t]*(Nama|Oleh|Deskripsi):[ \t]*(.+?)[ \t\r]*$", source[:2000], re.M))
-
-
-class Gallery(tk.Toplevel):
-    """Script yang tersimpan di app ini, dan script dari pengguna lain di folder galeri repo GitHub."""
-
-    def __init__(self, app):
-        super().__init__(app, bg=GROUND)
-        self.withdraw()
-        self.app, self.online, self.names, self.urls, self.sources = app, False, [], None, {}
-        self.jobs = queue.SimpleQueue()  # hasil unduhan, dijalankan di thread jendela oleh poll()
-        self.title("Galeri script")
-        px = self.winfo_pixels
-        self.geometry(f"{px('600p')}x{px('420p')}")
-        self.minsize(px("520p"), px("320p"))
-        top = tk.Frame(self, bg=GROUND)
-        top.pack(fill="x", padx="18p", pady=("14p", "8p"))
-        self.tabs = [Button(top, width, lambda online=online: self.open_tab(online))
-                     for width, online in (("84p", False), ("128p", True))]
-        for tab in self.tabs:
-            tab.pack(side="left")
-        self.side_button = Button(top, "112p", self.side)
-        self.side_button.pack(side="right")
-
-        self.status = tk.Label(self, bg=GROUND, fg=MUTED, font=("Segoe UI", 9), anchor="w", justify="left")
-        self.status.pack(side="bottom", fill="x", padx="20p", pady=("2p", "10p"))
-        self.status.bind("<Configure>", lambda event: self.status.configure(wraplength=event.width))
-        actions = tk.Frame(self, bg=GROUND)
-        actions.pack(side="bottom", fill="x", padx="18p", pady=("8p", 0))
-        self.use_button = Button(actions, "118p", self.use)
-        self.use_button.show("Pakai script ini", MOON)
-        self.share_button, self.delete_button, self.folder_button = (
-            Button(actions, "68p", self.share), Button(actions, "58p", self.delete),
-            Button(actions, "88p", self.open_folder))
-        for column, (button, text) in enumerate(((self.use_button, None), (self.share_button, "Bagikan"),
-                                                 (self.delete_button, "Hapus"), (self.folder_button, "Buka folder"))):
-            if text:
-                button.show(text)
-            button.grid(row=0, column=column)
-
-        self.list = tk.Listbox(self, width=22, bg=DEEP, fg=TEXT, selectbackground=SHADE, selectforeground=TEXT,
-                               activestyle="none", bd=0, highlightthickness=1, highlightbackground=DEEP,
-                               highlightcolor=MUTED, exportselection=False, font=("Segoe UI", 11))
-        self.list.pack(side="left", fill="y", padx=("20p", "10p"))
-        self.list.bind("<<ListboxSelect>>", lambda _: self.pick())
-        for event in ("<Double-1>", "<Return>"):
-            self.list.bind(event, lambda _: self.use())
-        self.headline = tk.Label(self, bg=GROUND, fg=TEXT, font=("Segoe UI Semibold", 13), anchor="w")
-        self.headline.pack(fill="x", padx=(0, "20p"))
-        self.info = tk.Label(self, bg=GROUND, fg=MUTED, font=("Segoe UI", 10), anchor="w", justify="left")
-        self.info.pack(fill="x", padx=(0, "20p"), pady=(0, "6p"))
-        self.info.bind("<Configure>", lambda event: self.info.configure(wraplength=event.width))
-        self.code = Code(self)
-        self.code.pack(fill="both", expand=True, padx=(0, "20p"))
-        self.protocol("WM_DELETE_WINDOW", self.close)
-        self.bind("<Escape>", lambda _: self.close())
-        self.open_tab(False)
-        self.poll()
-        dark_title(self)
-        self.deiconify()
-        self.list.focus_set()
-
-    def poll(self):
-        self.timer = self.after(100, self.poll)
-        while not self.jobs.empty():
-            self.jobs.get()()
-
-    def fetch(self, url, done):
-        def work():
-            try:
-                with urlopen(url, timeout=15) as reply:
-                    data = reply.read(1_000_000)
-                self.jobs.put(lambda: done(data))
-            except Exception as e:
-                message = (("Belum ada script di galeri.", "") if getattr(e, "code", 0) == 404 else
-                           ("Galeri tidak bisa dimuat", f"Cek internetmu, lalu klik Muat ulang. ({e})"))
-                self.jobs.put(lambda: self.online and self.preview(*message, ""))
-        threading.Thread(target=work, daemon=True).start()
-
-    def open_tab(self, online):
-        self.online = online
-        for tab, text, active in zip(self.tabs, ("Script saya", "Dari pengguna lain"), (not online, online)):
-            tab.show(text, TEXT if active else RAISED)
-        self.side_button.show("Muat ulang" if online else "Tambah file .lua")
-        self.status["text"] = ""
-        for button in (self.share_button, self.delete_button, self.folder_button):
-            (button.grid_remove if online else button.grid)()
-        if not online:
-            self.fill(sorted((path.stem for path in SCRIPTS.glob("*.lua")), key=str.lower))
-        elif self.urls is not None:
-            self.fill(list(self.urls))
-        elif REPO:
-            self.fill([], "Memuat…")
-            self.fetch(f"https://api.github.com/repos/{REPO}/contents/galeri", self.listed)
-        else:
-            self.fill([], "Galeri online hanya ada di MacroLua.exe dari GitHub.")
-
-    def listed(self, data):
-        self.urls = {Path(item["name"]).stem: item["download_url"] for item in json.loads(data)
-                     if item["type"] == "file" and item["name"].lower().endswith(".lua")}
-        if self.online:
-            self.open_tab(True)
-
-    def fill(self, names, empty="", chosen=None):
-        self.names = names
-        self.list.delete(0, "end")
-        for name in names:
-            self.list.insert("end", f" {name}")
-        current = Path(self.app.path).stem if self.app.path else ""
-        chosen = chosen or (current if current in names else names[0] if names else None)
-        if chosen:
-            self.list.selection_set(names.index(chosen))
-            self.list.see(names.index(chosen))
-            self.pick()
-        else:
-            if not self.online:
-                hint = "Tambah file .lua, ambil dari pengguna lain, atau klik Buat Script Baru di jendela utama."
-                self.preview("Belum ada script", hint, "")
-            else:
-                self.preview(empty or "Belum ada script di galeri.", "", "")
-
-    def selected(self):
-        index = self.list.curselection()
-        return self.names[index[0]] if index else None
-
-    def path(self):
-        return SCRIPTS / f"{self.selected()}.lua"
-
-    def pick(self):
-        name = self.selected()
-        if not name:
-            return
-        if not self.online:
-            try:
-                self.describe(name, self.path().read_text("utf-8-sig", errors="replace"))
-            except OSError as e:
-                self.preview(name, str(e), "")
-        elif name in self.sources:
-            self.describe(name, self.sources[name].decode("utf-8-sig", "replace"))
-        else:
-            def done(data):
-                self.sources[name] = data
-                if self.online and self.selected() == name:
-                    self.pick()
-            self.preview(name, "Memuat…", "")
-            self.fetch(self.urls[name], done)
-
-    def describe(self, name, source):
-        details = about(source)
-        parts = [f"Oleh {details['Oleh']}." if "Oleh" in details else "", details.get("Deskripsi", "")]
-        if self.online:
-            parts.append("Baca isinya dulu, karena script bisa menekan tombol dan mengklik apa saja.")
-        self.preview(details.get("Nama", name), " ".join(filter(None, parts)), source)
-
-    def preview(self, title, info, source):
-        self.headline["text"], self.info["text"] = title, info
-        self.code.load(source.replace("\r\n", "\n"))
-        self.code.text["state"] = "disabled"
-
-    def use(self):
-        name = self.selected()
-        if not name or (self.online and name not in self.sources):
-            return
-        try:
-            path = keep(name, self.sources[name]) if self.online else self.path()
-        except OSError as e:
-            self.status["text"] = f"Gagal menyimpan: {e}"
-            return
-        self.app.select(str(path))
-        self.status["text"] = (f"{path.name} dipakai di profil {self.app.profile}."
-                               f"{' Sudah tersimpan di Script saya.' if self.online else ''}")
-
-    def side(self):
-        """Tombol kanan atas: tambah file di Script saya, muat ulang di Dari pengguna lain."""
-        if self.online:
-            self.urls, self.sources = None, {}
-            return self.open_tab(True)
-        paths = filedialog.askopenfilenames(parent=self, filetypes=[("Script Lua", "*.lua")])
-        try:
-            kept = [keep(Path(path).stem, Path(path).read_bytes()) for path in paths]
-        except OSError as e:
-            self.status["text"] = f"Gagal menambahkan: {e}"
-            return
-        if kept:
-            self.open_tab(False)
-            self.fill(self.names, chosen=kept[-1].stem)
-            self.status["text"] = f"{len(kept)} script ditambahkan. File aslinya tidak berubah."
-
-    def delete(self):
-        name = self.selected()
-        if not name:
-            return
-        path = str(self.path())
-        if self.app.editor and self.app.editor.path == path:
-            self.status["text"] = "Script ini sedang dibuka di editor. Tutup editornya dulu."
-            return
-        if messagebox.askyesno("Hapus script", f"Hapus {name}.lua dari app? Ini tidak bisa dikembalikan.", parent=self):
-            try:
-                Path(path).unlink()
-            except OSError as e:
-                self.status["text"] = f"Gagal menghapus: {e}"
-                return
-            if self.app.path == path:
-                self.app.drop("File-nya sudah dihapus.")
-            for profile in self.app.profiles.values():
-                if profile["path"] == path:
-                    profile["path"] = ""
-            self.open_tab(False)
-            self.status["text"] = f"{name}.lua dihapus."
-
-    def open_folder(self):
-        SCRIPTS.mkdir(parents=True, exist_ok=True)
-        os.startfile(SCRIPTS)
-
-    def share(self):
-        """Buka halaman GitHub yang sudah terisi. Pengirim login di browser, jadi app tidak menyimpan akunnya."""
-        name = self.selected()
-        if not name:
-            return
-        if not REPO:
-            self.status["text"] = "Bagikan hanya ada di MacroLua.exe dari GitHub."
-            return
-        source = self.code.source()
-        found = problem(source)
-        if found:
-            self.status["text"] = f"Perbaiki dulu baris {found[0]}: {found[1]}."
-            return
-        details = about(source)
-        answer = Ask(self, "Bagikan script", {
-            "Nama script": details.get("Nama", name), "Namamu": details.get("Oleh", ""),
-            "Kegunaannya, satu kalimat": details.get("Deskripsi", "")},
-            lambda values: "" if all(values) else "Semua kolom harus diisi.", "Lanjut").answer
-        if not answer:
-            return
-        body = re.sub(r"\A(?:--[ \t]*(?:Nama|Oleh|Deskripsi):[^\n]*\n)*\s*", "", source)
-        content = "-- Nama: {}\n-- Oleh: {}\n-- Deskripsi: {}\n\n".format(*answer) + body
-        slug = re.sub(r"[^a-z0-9]+", "-", answer[0].lower()).strip("-") or "script"
-        self.clipboard_clear()
-        self.clipboard_append(content)
-        file, address = f"galeri/{slug}.lua", f"https://github.com/{REPO}/new/main?"
-        url = address + urlencode({"filename": file, "value": content})
-        if len(url) > 6000:  # GitHub menolak alamat yang terlalu panjang
-            url = address + urlencode({"filename": file})
-        webbrowser.open(url)
-        self.status["text"] = (
-            "Lanjutkan di browser: login GitHub, klik Propose changes, lalu Create pull request. Kalau halamannya "
-            f"kosong, beri nama {file} dan tempel isinya dengan Ctrl+V. Script tampil di galeri setelah disetujui.")
-
-    def close(self):
-        self.after_cancel(self.timer)
-        self.app.gallery = None
-        self.destroy()
 
 
 class Settings(tk.Toplevel):
@@ -1323,7 +1032,7 @@ class App(tk.Tk):
         super().__init__()
         self.withdraw()  # ditampilkan setelah title bar gelap terpasang, supaya tidak berkedip putih
         self.__dict__.update(load_settings())  # semua nama di PROFILE dan DEFAULTS
-        self.macro = self.shown = self.editor = self.settings = self.gallery = self.sink = None
+        self.macro = self.shown = self.editor = self.settings = self.sink = None
         self.capturing = self.hidden = self.reveal = False
         self.saved = self.active = ""  # pengaturan yang sudah tersimpan, exe yang sedang aktif
         self.updating = self.restart = False
@@ -1346,7 +1055,7 @@ class App(tk.Tk):
         self.headline = self.sky.create_text(px("20p"), px("16p"), anchor="nw", font=("Segoe UI Semibold", 21))
         self.detail = self.sky.create_text(px("21p"), px("50p"), anchor="nw", fill=MUTED, font=("Segoe UI", 10))
         self.main_button = Button(self.sky, "138p", lambda: self.toggle() if self.ready() or self.running()
-                                  else self.open_gallery(), height="38p", radius=22,
+                                  else self.choose(), height="38p", radius=22,
                                   font=("Segoe UI Semibold", 12))
         self.sky.create_window(px("18p"), px("82p"), anchor="nw", window=self.main_button)
         self.profile_button = Button(self.sky, "132p", self.choose_profile)
@@ -1359,15 +1068,14 @@ class App(tk.Tk):
         # Tanah: alat untuk script, lalu jitter, tarikan, dan klik otomatis
         tools = tk.Frame(self, bg=GROUND)
         tools.pack(fill="x", padx="18p", pady=("12p", 0))
-        gallery_button = Button(tools, "60p", self.open_gallery)
-        gallery_button.show("Galeri")
+        self.file_button = Button(tools, "80p", self.choose)
         self.edit_button = Button(tools, "56p", self.edit)
         self.edit_button.show("Edit")
         self.drop_button = Button(tools, "84p", self.drop)
         self.drop_button.show("Lepas script")
         new_button = Button(tools, "118p", self.new_script)
         new_button.show("Buat Script Baru")
-        for column, button in enumerate((gallery_button, self.edit_button, self.drop_button, new_button)):
+        for column, button in enumerate((self.file_button, self.edit_button, self.drop_button, new_button)):
             button.grid(row=0, column=column)
         knobs = tk.Frame(self, bg=GROUND)
         knobs.pack(fill="x", padx="20p", pady=("16p", "14p"))
@@ -1454,9 +1162,9 @@ class App(tk.Tk):
         except OSError as e:
             self.lines.append(f"Error: {e}")
 
-    def drop(self, note="File-nya tidak terhapus."):
-        """Profil ini tidak memakai script lagi. Slider yang menyala tetap jalan."""
-        self.lines.append(f"{Path(self.path).name} dilepas dari profil {self.profile}. {note}")
+    def drop(self):
+        """Profil ini tidak memakai script lagi. File-nya tetap ada, dan slider yang menyala tetap jalan."""
+        self.lines.append(f"{Path(self.path).name} dilepas dari profil {self.profile}. File-nya tidak terhapus.")
         self.path = ""
         if self.running():
             if self.ready():
@@ -1472,31 +1180,24 @@ class App(tk.Tk):
     def reload(self, path):  # script yang sedang berjalan langsung memakai isi yang baru disimpan
         if self.running() and self.macro.path == self.path == path:
             self.restart_macro()
-        if self.gallery and not self.gallery.online:
-            self.gallery.pick()
 
     def new_script(self):
-        taken = [path.stem for path in SCRIPTS.glob("*.lua")]
-        answer = Ask(self, "Buat Script Baru", {"Nama script": ""}, name_check(taken)).answer
-        if not answer:
-            return
+        if self.create("script.lua", TEMPLATE):
+            self.edit()
+
+    def create(self, name, text):
+        """Simpan text sebagai file .lua baru lalu pilih file itu. False kalau batal atau gagal."""
+        path = filedialog.asksaveasfilename(parent=self, initialfile=name, defaultextension=".lua",
+                                            filetypes=[("Script Lua", "*.lua")])
+        if not path or (self.editor and not self.editor.close()):  # editor bisa memegang isi lama file yang ditimpa
+            return False
         try:
-            path = keep(answer[0], TEMPLATE.encode())
+            Path(path).write_text(text, "utf-8")
         except OSError as e:
             self.lines.append(f"Error: {e}")
-            return
-        self.select(str(path))
-        self.edit()
-        if self.gallery:
-            self.gallery.open_tab(False)
-
-    def open_gallery(self):
-        if self.gallery:
-            self.gallery.deiconify()
-            self.gallery.lift()
-            self.gallery.focus_set()
-        else:
-            self.gallery = Gallery(self)
+            return False
+        self.select(path)
+        return True
 
     def open_settings(self):
         if self.settings:
@@ -1530,18 +1231,16 @@ class App(tk.Tk):
             self.restart_macro()
 
     def new_profile(self):
-        answer = Ask(self, "Profil baru", {"Nama profil": ""}, name_check(self.profiles)).answer
-        if answer:
+        name = Ask(self, "Profil baru", "", self.profiles).answer
+        if name:
             self.store()
-            self.profile = answer[0]  # berawal sebagai salinan profil sebelumnya, disimpan oleh store()
+            self.profile = name  # berawal sebagai salinan profil sebelumnya, disimpan oleh store()
             self.store()
 
     def rename_profile(self):
         old = self.profile
-        others = [name for name in self.profiles if name != old]
-        answer = Ask(self, "Ganti nama profil", {"Nama profil": old}, name_check(others)).answer
-        if answer:
-            name = answer[0]
+        name = Ask(self, "Ganti nama profil", old, [other for other in self.profiles if other != old]).answer
+        if name:
             self.profiles = {name if key == old else key: value for key, value in self.profiles.items()}
             self.rules = {exe: name if target == old else target for exe, target in self.rules.items()}
             self.profile = name
@@ -1605,6 +1304,11 @@ class App(tk.Tk):
             self.updating = True
             threading.Thread(target=update, args=(self,), daemon=True).start()
 
+    def choose(self):
+        path = filedialog.askopenfilename(filetypes=[("Script Lua", "*.lua")])
+        if path:
+            self.select(path)
+
     def select(self, path):
         self.path = path
         if self.running():
@@ -1617,15 +1321,17 @@ class App(tk.Tk):
             self.macro = Macro(self.path, self.lines.append)
             self.macro.start()
         else:
-            self.lines.append("Pilih script atau geser salah satu slider dulu.")
+            self.lines.append("Pilih file .lua atau geser salah satu slider dulu.")
 
     def show(self, running, path, chosen, failed, ready, updating, newest, hotkey, profile, both, free):
         self.update_button.show("Tunggu…" if updating else "Update", MOON if newest[0] > BUILD else GROUND)
         fix = "perbaikan " if newest[1] == f"v{VERSION}" else ""  # rilis ulang dengan nama versi yang sama
         self.notice["text"] = f"{fix}{newest[1]} tersedia" if newest[0] > BUILD else ""
         self.profile_button.show(f"Profil: {profile if len(profile) <= 11 else profile[:10] + '…'}")
-        for button in (self.edit_button, self.drop_button):
-            (button.grid if chosen else button.grid_remove)()
+        self.file_button.show("Ganti file" if chosen else "Pilih .lua")
+        for button, visible in ((self.file_button, running or ready), (self.edit_button, chosen),
+                                (self.drop_button, chosen)):
+            (button.grid if visible else button.grid_remove)()
         self.trigger["text"] = (f"Bekerja selama klik kiri{' + kanan' if both else ''} ditahan"
                                 f"{'. Klik otomatis jalan terus.' if free else ''}")
         if running or ready:
@@ -1634,8 +1340,8 @@ class App(tk.Tk):
             detail = name if len(name) <= 40 else f"{name[:24]}…{name[-14:]}"
             self.main_button.show(f"{'Stop' if running else 'Start'} ({hotkey.upper()})", TEXT if running else MOON)
         else:
-            headline, detail = "Pilih script Lua", "Belum ada script yang dipilih"
-            self.main_button.show("Pilih script", MOON)
+            headline, detail = "Pilih script Lua", "Belum ada file yang dipilih"
+            self.main_button.show("Pilih file .lua", MOON)
         self.sky.itemconfigure(self.headline, text=headline, fill=ERROR if failed and not running else TEXT)
         self.sky.itemconfigure(self.detail, text=detail)
         self.draw_sky()
