@@ -273,18 +273,31 @@ def shake(app):
             side = -side
 
 
+def latest():
+    with urlopen(f"https://api.github.com/repos/{REPO}/releases/latest", timeout=15) as reply:
+        release = json.load(reply)
+    return int(release["tag_name"][1:]), release
+
+
+def watch(app):
+    """Cek versi baru saat dibuka, lalu tiap jam. Kalau gagal (misalnya offline), coba lagi di cek berikutnya."""
+    while REPO:
+        with contextlib.suppress(Exception):
+            app.newest = latest()[0]
+        time.sleep(3600)
+
+
 def update(app):
     """Unduh rilis terbaru lalu tukar exe ini. Exe yang sedang jalan tidak bisa ditimpa, tapi bisa diganti nama."""
     log, exe = app.lines.append, Path(sys.executable)
     try:
         if not REPO or not getattr(sys, "frozen", False):  # tanpa cek ini, python.exe yang akan tertukar
             return log("Tombol Update aktif di MacroLua.exe yang diunduh dari halaman Releases GitHub.")
-        with urlopen(f"https://api.github.com/repos/{REPO}/releases/latest", timeout=15) as reply:
-            release = json.load(reply)
-        if int(release["tag_name"][1:]) <= VERSION:
+        newest, release = latest()
+        if newest <= VERSION:
             return log(f"Sudah versi terbaru (v{VERSION}).")
         asset = next(a for a in release["assets"] if a["name"] == "MacroLua.exe")
-        log(f"Mengunduh {release['tag_name']}, app akan terbuka ulang sendiri.")
+        log(f"Mengunduh v{newest}, app akan terbuka ulang sendiri.")
         with urlopen(asset["browser_download_url"], timeout=60) as reply:
             data = reply.read()
         if asset["digest"] != "sha256:" + hashlib.sha256(data).hexdigest():
@@ -486,6 +499,7 @@ class App(tk.Tk):
         self.path = self.macro = self.shown = self.editor = None
         self.jitter = self.pull = 0  # piksel per putaran shake()
         self.updating = self.restart = False
+        self.newest = VERSION
         self.lines = collections.deque(maxlen=300)
         self.title(f"Macro Lua v{VERSION}" if VERSION else "Macro Lua")
         self.configure(bg=NIGHT)
@@ -505,7 +519,9 @@ class App(tk.Tk):
         self.detail = tk.Label(top, bg=NIGHT, fg=MUTED, font=("Segoe UI", 10), anchor="w")
         self.detail.grid(row=1, column=1, sticky="new")
         self.update_button = Button(top, "75p", self.start_update)
-        self.update_button.grid(row=0, column=2, rowspan=2)
+        self.update_button.grid(row=0, column=2)
+        self.notice = tk.Label(top, bg=NIGHT, fg=MOON, font=("Segoe UI", 9))
+        self.notice.grid(row=1, column=2, sticky="n")
         bar = tk.Frame(top, bg=NIGHT)
         bar.grid(row=2, columnspan=3, sticky="w", pady=("14p", 0))
         self.main_button = Button(bar, "120p", lambda: self.toggle() if self.ready() or self.running()
@@ -555,6 +571,7 @@ class App(tk.Tk):
         self.deiconify()
         threading.Thread(target=listen, args=(self,), daemon=True).start()
         threading.Thread(target=shake, args=(self,), daemon=True).start()
+        threading.Thread(target=watch, args=(self,), daemon=True).start()
 
     def running(self):
         return bool(self.macro and self.macro.is_alive())
@@ -607,8 +624,9 @@ class App(tk.Tk):
         else:
             self.lines.append("Pilih file .lua atau geser jitter/tarikan dulu.")
 
-    def show(self, running, path, failed, ready, updating):
+    def show(self, running, path, failed, ready, updating, newest):
         self.update_button.show("Tunggu…" if updating else "Update", RAISED)
+        self.notice["text"] = f"v{newest} tersedia" if newest > VERSION else ""
         if running or ready:
             name = Path(path).name if path else "Tanpa script"
             self.headline["text"] = ("Macro berjalan" if running else
@@ -635,7 +653,8 @@ class App(tk.Tk):
         macro = self.macro
         running = self.running()
         state = (running, macro.path if running else self.path,
-                 bool(macro and macro.failed and macro.path == self.path), self.ready(), self.updating)
+                 bool(macro and macro.failed and macro.path == self.path), self.ready(), self.updating,
+                 self.newest)
         if state != self.shown:
             self.shown = state
             self.show(*state)
