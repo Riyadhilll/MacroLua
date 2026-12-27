@@ -13,7 +13,8 @@ REPO = ""
 VERSION = 0
 
 SETTINGS = Path(os.environ.get("APPDATA", Path.home())) / "MacroLua" / "settings.json"
-DEFAULTS = dict(path="", jitter=0, pull=0, hotkey="f8", both=False, sound=True, to_tray=False, rules={})
+DEFAULTS = dict(path="", jitter=0, pull=0, hotkey="f8", both=False, sound=True, to_tray=False, typing=False,
+                rules={})
 TAG = 0x4C5541  # penanda input buatan macro, supaya tidak dikira klik asli
 
 # Nomor tombol API (1 kiri, 2 tengah, 3 kanan, 4 X1, 5 X2): flag tekan, flag lepas, data
@@ -31,6 +32,9 @@ VK |= dict(
     pageup=0x21, pagedown=0x22, left=0x25, up=0x26, right=0x27, down=0x28, printscreen=0x2C, pause=0x13,
     capslock=0x14, numlock=0x90, scrolllock=0x91, numslash=0x6F, numplus=0x6B, numminus=0x6D, numperiod=0x6E)
 KEY_NAME = {v: k for k, v in VK.items()}
+TYPED = set("abcdefghijklmnopqrstuvwxyz0123456789") | {f"num{i}" for i in range(10)} | set(
+    "spacebar minus equal lbracket rbracket backslash semicolon quote tilde comma period slash "
+    "numslash numplus numminus numperiod".split())  # tombol yang menghasilkan teks
 EXTENDED = {VK[k] for k in ("rctrl ralt lgui rgui appkey insert delete home end pageup pagedown "
                             "left up right down printscreen numlock numslash").split()}
 
@@ -157,8 +161,8 @@ def foreground():
 class Recorder:
     """Ubah klik, scroll, dan tombol keyboard fisik menjadi script Lua."""
 
-    def __init__(self):
-        self.lines, self.held, self.last, self.spot = [], set(), None, None
+    def __init__(self, typing):
+        self.typing, self.lines, self.held, self.last, self.spot = typing, [], set(), None, None
 
     def add(self, call, spot=None):
         if spot and spot != self.spot:
@@ -178,6 +182,13 @@ class Recorder:
         else:
             return  # ditekan sebelum rekaman dimulai
         self.add(f"{'Press' if down else 'Release'}{kind}({json.dumps(key)})", spot)
+
+    def key(self, name, down):
+        """Ketikan teks dilewati, supaya password tidak ikut tertulis. Shortcut seperti Ctrl+C tetap direkam."""
+        modifiers = {"ctrl", "alt", "lgui", "rgui"} & {key for _, key in self.held}
+        text = name in TYPED and (not modifiers or modifiers >= {"ctrl", "alt"})  # AltGr = Ctrl+Alt, menghasilkan teks
+        if self.typing or not (down and text):
+            self.hold("Key", name, down)
 
     def script(self):
         for kind, key in list(self.held):
@@ -393,7 +404,7 @@ def on_key(app, code, down, human):
         if down:
             app.toggle()
     elif recorder:
-        recorder.hold("Key", name, down)
+        recorder.key(name, down)
     elif app.macro and app.macro.is_alive():
         app.macro.events.put(("KEY_PRESSED" if down else "KEY_RELEASED", name, "kb"))
 
@@ -643,17 +654,18 @@ class Settings(tk.Toplevel):
         self.switch(1, "Jitter dan tarikan aktif saat", "both", ("Klik kiri", "Klik kiri + kanan"))
         self.switch(2, "Bunyi saat start dan stop", "sound")
         self.switch(3, "Sembunyikan ke tray saat diminimalkan", "to_tray")
+        self.switch(4, "Rekam juga ketikan huruf dan angka", "typing")
         tk.Label(self, text="Ganti script otomatis", bg=NIGHT, fg=TEXT, font=("Segoe UI Semibold", 11)).grid(
-            row=4, columnspan=2, sticky="w", pady=("14p", 0))
+            row=5, columnspan=2, sticky="w", pady=("14p", 0))
         self.note = tk.Label(self, text="Script langsung terpilih saat aplikasinya dibuka.", bg=NIGHT, fg=MUTED,
                              font=("Segoe UI", 10))
-        self.note.grid(row=5, columnspan=2, sticky="w")
+        self.note.grid(row=6, columnspan=2, sticky="w")
         self.rules = tk.Frame(self, bg=NIGHT)
-        self.rules.grid(row=6, columnspan=2, sticky="ew")
+        self.rules.grid(row=7, columnspan=2, sticky="ew")
         self.rules.columnconfigure(0, weight=1)
         add = Button(self, "210p", self.add_rule)
         add.show("Pasangkan script ini ke aplikasi", RAISED)
-        add.grid(row=7, columnspan=2, sticky="w", pady=("6p", 0))
+        add.grid(row=8, columnspan=2, sticky="w", pady=("6p", 0))
         self.draw_rules()
         self.sync()
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -730,7 +742,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.withdraw()  # ditampilkan setelah title bar gelap terpasang, supaya tidak berkedip putih
-        self.__dict__.update(load_settings())  # path, jitter, pull, hotkey, both, sound, to_tray, rules
+        self.__dict__.update(load_settings())  # semua nama di DEFAULTS
         self.macro = self.shown = self.editor = self.settings = self.recorder = self.recorded = self.sink = None
         self.capturing = self.hidden = self.reveal = False
         self.saved = self.active = ""  # pengaturan yang sudah tersimpan, exe yang sedang aktif
@@ -797,7 +809,7 @@ class App(tk.Tk):
                         lightcolor=RAISED, darkcolor=RAISED)
         hidden = [("disabled", DEEP)]  # "disabled" = semua isi log sudah terlihat
         style.map("Vertical.TScrollbar", background=hidden, lightcolor=hidden, darkcolor=hidden)
-        style.configure("Horizontal.TScale", troughcolor=DEEP, bordercolor=DEEP, background=MUTED,
+        style.configure("Horizontal.TScale", gripcount=0, troughcolor=DEEP, bordercolor=DEEP, background=MUTED,
                         lightcolor=MUTED, darkcolor=MUTED)
         lit = [("focus", MOON), ("active", TEXT)]
         style.map("Horizontal.TScale", background=lit, lightcolor=lit, darkcolor=lit)
@@ -878,8 +890,9 @@ class App(tk.Tk):
         elif self.running():
             self.lines.append("Stop macro dulu sebelum merekam.")
         else:
-            self.recorder = Recorder()
-            self.lines.append("Merekam klik, scroll, dan keyboard. Jangan ketik password, semua tombol ikut tercatat.")
+            self.recorder = Recorder(self.typing)
+            self.lines.append("Merekam semua tombol, termasuk ketikan. Jangan ketik password." if self.typing else
+                              "Merekam klik, scroll, dan shortcut. Huruf dan angka yang diketik tidak direkam.")
 
     def keep(self, recorded):
         if not recorded.lines:
@@ -974,7 +987,7 @@ class App(tk.Tk):
         if self.path:
             self.edit_button.grid()
         if recording:
-            self.headline["text"], self.detail["text"] = "Sedang merekam", "Klik dan ketik seperti biasa"
+            self.headline["text"], self.detail["text"] = "Sedang merekam", "Pakai mouse dan shortcut seperti biasa"
             self.main_button.show(f"Selesai ({hotkey.upper()})", MOON)
         elif running or ready:
             name = Path(path).name if path else "Tanpa script"
