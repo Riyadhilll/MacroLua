@@ -63,6 +63,9 @@ u32.DefWindowProcW.argtypes = u32.SendMessageW.argtypes = [W.HWND, W.UINT, W.WPA
 u32.DefWindowProcW.restype = u32.SendMessageW.restype = C.c_ssize_t
 u32.SetWindowLongPtrW.argtypes, u32.SetWindowLongPtrW.restype = [W.HWND, C.c_int, WNDPROC], C.c_void_p
 u32.GetClassLongPtrW.argtypes, u32.GetClassLongPtrW.restype = [W.HWND, C.c_int], C.c_size_t
+u32.SetClassLongPtrW.argtypes, u32.SetClassLongPtrW.restype = [W.HWND, C.c_int, C.c_void_p], C.c_size_t
+u32.LoadImageW.argtypes = [W.HINSTANCE, W.LPCWSTR, W.UINT, C.c_int, C.c_int, W.UINT]
+u32.LoadImageW.restype = C.c_void_p
 u32.LoadIconW.argtypes, u32.LoadIconW.restype = [W.HINSTANCE, C.c_void_p], C.c_void_p
 u32.ChangeWindowMessageFilterEx.argtypes = [W.HWND, W.UINT, W.DWORD, C.c_void_p]
 u32.WindowFromPoint.argtypes = [W.POINT]
@@ -858,8 +861,6 @@ class App(tk.Tk):
         px = self.winfo_pixels  # ukuran dalam poin ("18p") ikut membesar di layar 125%, 150%, dst.
         self.geometry(f"{px('440p')}x{px('450p')}")
         self.minsize(px("400p"), px("360p"))
-        self.badge = moon(px("36p"), 1)
-        self.iconphoto(True, self.badge)
         animated = W.BOOL(True)
         u32.SystemParametersInfoW(0x1042, 0, C.byref(animated), 0)  # "Efek animasi" di Pengaturan Windows
         self.animated, self.step, self.gliding, self.moons = bool(animated), 0, False, {}
@@ -939,9 +940,15 @@ class App(tk.Tk):
         self.refresh()
         self.tick()
         dark_title(self)
+        frame = int(self.wm_frame(), 16)
+        # Bukan iconbitmap(): Tk memperkecil gambar 32 px, sedangkan LoadImage memilih ukuran yang pas dari icon.ico.
+        # Kalau file itu tidak ada (macro.py diunduh sendirian), ikon bawaan Tk tetap dipakai.
+        for index, metric in ((-14, 11), (-34, 49)):  # ikon besar, lalu ikon kecil untuk title bar dan tray
+            size = u32.GetSystemMetrics(metric)
+            if icon := u32.LoadImageW(None, str(Path(__file__).with_name("icon.ico")), 1, size, size, 0x10):
+                u32.SetClassLongPtrW(frame, index, icon)
         self.deiconify()
         self.after(300, self.prepare)
-        frame = int(self.wm_frame(), 16)
         self.icon = (u32.SendMessageW(frame, 0x7F, 0, 0) or u32.GetClassLongPtrW(frame, -34)  # ikon jendela ini
                      or u32.LoadIconW(None, 32512))  # ikon bawaan Windows
         threading.Thread(target=listen, args=(self,), daemon=True).start()
