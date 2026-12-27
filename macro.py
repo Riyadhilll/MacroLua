@@ -4,7 +4,7 @@ import collections, contextlib, ctypes as C, hashlib, json, math, os, queue, str
 import tkinter as tk, zlib
 from ctypes import wintypes as W
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 from urllib.request import urlopen
 from lupa.lua51 import LuaRuntime
 
@@ -262,13 +262,15 @@ def on_key(app, code, down, human):
 
 def shake(app):
     """Jitter dan tarikan ke bawah, selama macro berjalan dan klik kiri ditahan. Satu putaran = 20 ms."""
+    side = 1  # berganti tiap putaran, jadi getarannya membentuk X: horizontal dan vertikal sekaligus
     while True:
         time.sleep(0.01)
         jitter, pull = app.jitter, app.pull
         if (jitter or pull) and 1 in mouse_down and app.running():
-            u32.mouse_event(0x0001, 0, pull // 2 - jitter, 0, 0)
+            u32.mouse_event(0x0001, side * jitter, pull // 2 - jitter, 0, 0)
             time.sleep(0.01)
-            u32.mouse_event(0x0001, 0, pull - pull // 2 + jitter, 0, 0)
+            u32.mouse_event(0x0001, -side * jitter, pull - pull // 2 + jitter, 0, 0)
+            side = -side
 
 
 def update(app):
@@ -398,11 +400,90 @@ class Button(tk.Canvas):
         return image(w, h, paint)
 
 
+def dark_title(window):
+    window.update_idletasks()
+    # 20 = DWMWA_USE_IMMERSIVE_DARK_MODE; Windows lama mengabaikannya
+    C.WinDLL("dwmapi").DwmSetWindowAttribute(W.HWND(int(window.wm_frame(), 16)), 20, C.byref(C.c_int(1)), 4)
+
+
+class Editor(tk.Toplevel):
+    def __init__(self, app, path):
+        raw = Path(path).read_bytes()  # sebelum jendela dibuat, supaya gagal baca tidak menyisakan jendela kosong
+        try:
+            self.encoding, text = "utf-8", raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            self.encoding, text = "latin-1", raw.decode("latin-1")  # semua byte asli tetap utuh saat disimpan lagi
+        self.newline = "\r\n" if b"\r\n" in raw else "\n"
+        super().__init__(app, bg=NIGHT)
+        self.withdraw()
+        self.app, self.path = app, path
+        self.title(Path(path).name)
+        px = self.winfo_pixels
+        self.geometry(f"{px('480p')}x{px('420p')}")
+        self.minsize(px("300p"), px("200p"))
+        bar = tk.Frame(self, bg=NIGHT, padx="12p", pady="10p")
+        bar.pack(fill="x")
+        self.save_button = Button(bar, "120p", self.save)
+        self.save_button.pack(side="left")
+        self.line = tk.Label(bar, bg=NIGHT, fg=MUTED, font=("Segoe UI", 10))
+        self.line.pack(side="right")
+        self.text = tk.Text(self, bg=DEEP, fg=TEXT, insertbackground=TEXT, font=("Consolas", 11), bd=0, padx="12p",
+                            pady="10p", highlightthickness=0, selectbackground=MUTED, selectforeground=DEEP,
+                            undo=True, wrap="none")
+        scroll = ttk.Scrollbar(self, command=self.text.yview)
+        scroll.pack(side="right", fill="y")
+        self.text.pack(fill="both", expand=True)
+        self.text.insert("1.0", text.replace("\r\n", "\n"))
+        self.text.mark_set("insert", "1.0")
+        self.text.edit_reset()
+        self.text.edit_modified(False)
+        self.text.configure(yscrollcommand=scroll.set)
+        self.text.bind("<<Modified>>", lambda _: self.show())
+        for event in ("<KeyRelease>", "<ButtonRelease-1>"):
+            self.text.bind(event, lambda _: self.show_line())
+        for event in ("<Control-s>", "<Control-S>"):
+            self.bind(event, lambda _: self.save())
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.show()
+        self.show_line()
+        dark_title(self)
+        self.deiconify()
+        self.text.focus_set()
+
+    def show(self):
+        changed = self.text.edit_modified()
+        self.save_button.show("Simpan (Ctrl+S)" if changed else "Tersimpan", MOON if changed else RAISED)
+
+    def show_line(self):  # pesan error Lua menyebut nomor baris
+        self.line["text"] = f"Baris {self.text.index('insert').split('.')[0]}"
+
+    def save(self):
+        try:
+            data = self.text.get("1.0", "end-1c").replace("\n", self.newline).encode(self.encoding)
+            Path(self.path).write_bytes(data)
+        except (OSError, UnicodeError) as e:
+            messagebox.showerror("Gagal menyimpan", str(e), parent=self)
+            return False
+        self.text.edit_modified(False)
+        self.app.reload(self.path)
+        return True
+
+    def close(self):
+        """False kalau batal ditutup."""
+        if self.text.edit_modified():
+            answer = messagebox.askyesnocancel("Macro Lua", f"Simpan perubahan di {Path(self.path).name}?", parent=self)
+            if answer is None or (answer and not self.save()):
+                return False
+        self.app.editor = None
+        self.destroy()
+        return True
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.withdraw()  # ditampilkan setelah title bar gelap terpasang, supaya tidak berkedip putih
-        self.path = self.macro = self.shown = None
+        self.path = self.macro = self.shown = self.editor = None
         self.jitter = self.pull = 0  # piksel per putaran shake()
         self.updating = self.restart = False
         self.lines = collections.deque(maxlen=300)
@@ -431,9 +512,11 @@ class App(tk.Tk):
                                   else self.choose())
         self.main_button.pack(side="left")
         self.file_button = Button(bar, "90p", self.choose)
+        self.edit_button = Button(bar, "75p", self.edit)
+        self.edit_button.show("Edit", RAISED)
         knobs = tk.Frame(top, bg=NIGHT)
         knobs.grid(row=3, columnspan=3, sticky="w", pady=("12p", 0))
-        for row, (name, label) in enumerate((("jitter", "Jitter vertikal"), ("pull", "Tarik ke bawah"))):
+        for row, (name, label) in enumerate((("jitter", "Jitter"), ("pull", "Tarik ke bawah"))):
             amount = tk.Label(knobs, text="Mati", bg=NIGHT, fg=MUTED, font=("Segoe UI", 10))
             tk.Label(knobs, text=label, bg=NIGHT, fg=TEXT, font=("Segoe UI", 10)).grid(row=row, sticky="w", pady="2p")
             ttk.Scale(knobs, from_=0, to=20, length=px("135p"), command=lambda value, name=name, amount=amount:
@@ -468,15 +551,32 @@ class App(tk.Tk):
 
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh()
-        self.update_idletasks()
-        # 20 = DWMWA_USE_IMMERSIVE_DARK_MODE; Windows lama mengabaikannya
-        C.WinDLL("dwmapi").DwmSetWindowAttribute(W.HWND(int(self.wm_frame(), 16)), 20, C.byref(C.c_int(1)), 4)
+        dark_title(self)
         self.deiconify()
         threading.Thread(target=listen, args=(self,), daemon=True).start()
         threading.Thread(target=shake, args=(self,), daemon=True).start()
 
     def running(self):
         return bool(self.macro and self.macro.is_alive())
+
+    def edit(self):
+        if self.editor:
+            if self.editor.path == self.path:
+                self.editor.deiconify()
+                self.editor.lift()
+                return self.editor.text.focus_set()
+            if not self.editor.close():
+                return
+        try:
+            self.editor = Editor(self, self.path)
+        except OSError as e:
+            self.lines.append(f"Error: {e}")
+
+    def reload(self, path):  # script yang sedang berjalan langsung memakai isi yang baru disimpan
+        if self.running() and self.macro.path == self.path == path:
+            self.macro.stop.set()
+            self.macro.join(1)
+            self.toggle()
 
     def ready(self):
         return bool(self.path or self.jitter or self.pull)
@@ -517,6 +617,8 @@ class App(tk.Tk):
             self.main_button.show(f"{'Stop' if running else 'Start'} ({HOTKEY.upper()})", TEXT if running else MOON)
             self.file_button.show("Ganti file" if self.path else "Pilih .lua", RAISED)
             self.file_button.pack(side="left", padx="6p")
+            if self.path:
+                self.edit_button.pack(side="left")
         else:
             self.file_button.pack_forget()
             self.headline["text"], self.detail["text"] = "Pilih script Lua", "Belum ada file yang dipilih"
@@ -524,10 +626,12 @@ class App(tk.Tk):
 
     def refresh(self):
         if self.restart:
-            self.close()
-            # tanpa variabel ini, PyInstaller mengira exe baru adalah proses anak dari exe lama
-            subprocess.Popen([sys.executable], env=os.environ | {"PYINSTALLER_RESET_ENVIRONMENT": "1"})
-            return
+            self.restart = False
+            if self.close():
+                # tanpa variabel ini, PyInstaller mengira exe baru adalah proses anak dari exe lama
+                subprocess.Popen([sys.executable], env=os.environ | {"PYINSTALLER_RESET_ENVIRONMENT": "1"})
+                return
+            self.lines.append("Versi baru dipakai saat app dibuka lagi.")
         macro = self.macro
         running = self.running()
         state = (running, macro.path if running else self.path,
@@ -556,10 +660,14 @@ class App(tk.Tk):
         self.after(50, self.refresh)
 
     def close(self):
+        """False kalau batal ditutup karena ada editan yang belum disimpan."""
+        if self.editor and not self.editor.close():
+            return False
         if self.macro:
             self.macro.stop.set()
             self.macro.join(1)
         self.destroy()
+        return True
 
 
 if __name__ == "__main__":
