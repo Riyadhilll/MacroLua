@@ -1,0 +1,27 @@
+# Setiap macro.py berubah di GitHub: bangun MacroLua.exe, lalu terbitkan sebagai rilis baru.
+name: Rilis
+on:
+  push:
+    branches: [main, master]
+    paths: [macro.py, .github/workflows/release.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  rilis:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install lupa==2.9 pyinstaller==6.22.3
+      - name: Isi alamat repo dan nomor versi
+        run: sed -i -e "s#^REPO = .*#REPO = \"$GITHUB_REPOSITORY\"#" -e "s#^VERSION = .*#VERSION = $GITHUB_RUN_NUMBER#" macro.py
+      - run: pyinstaller --onefile --windowed --name MacroLua --hidden-import lupa.lua51 macro.py
+      - run: gh release create "v$GITHUB_RUN_NUMBER" dist/MacroLua.exe contoh.lua --title "Macro Lua v$GITHUB_RUN_NUMBER" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
