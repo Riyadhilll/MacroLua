@@ -1401,7 +1401,9 @@ class App(tk.Tk):
                  self.newest, self.hotkey, self.profile, self.both, self.free)
         if state != self.shown:
             if self.sound and self.shown and running != self.shown[0]:
-                threading.Thread(target=winsound.Beep, args=(880 if running else 440, 90), daemon=True).start()
+                sound, args = (winsound.Beep, (880, 90)) if running else (winsound.PlaySound, (
+                    str(Path(__file__).with_name("stop.wav")), winsound.SND_FILENAME | winsound.SND_NODEFAULT))
+                threading.Thread(target=sound, args=args, daemon=True).start()
             self.shown = state
             self.show(*state)
         if not self.gliding:
