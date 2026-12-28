@@ -34,6 +34,7 @@ VK |= dict(
     pageup=0x21, pagedown=0x22, left=0x25, up=0x26, right=0x27, down=0x28, printscreen=0x2C, pause=0x13,
     capslock=0x14, numlock=0x90, scrolllock=0x91, numslash=0x6F, numplus=0x6B, numminus=0x6D, numperiod=0x6E)
 KEY_NAME = {v: k for k, v in VK.items()}
+MOUSE_HOTKEYS = {3: "mouse 3", 4: "mouse 4", 5: "mouse 5"}  # nomor OnEvent; kiri dan kanan dipakai untuk hal lain
 EXTENDED = {VK[k] for k in ("rctrl ralt lgui rgui appkey insert delete home end pageup pagedown "
                             "left up right down printscreen numlock numslash").split()}
 
@@ -136,7 +137,7 @@ def load_settings():
     except (OSError, ValueError):
         saved = {}
     values = clean(saved, DEFAULTS)
-    if values["hotkey"] not in VK:
+    if values["hotkey"] not in (*VK, *MOUSE_HOTKEYS.values()):
         values["hotkey"] = DEFAULTS["hotkey"]
     if values["path"] and not Path(values["path"]).is_file():
         values["path"] = ""
@@ -412,11 +413,28 @@ def listen(app):
             u32.DispatchMessageW(C.byref(msg))
 
 
+def is_hotkey(app, name, down):
+    """Tangani tombol start/stop atau calon penggantinya. Tombol seperti ini tidak diteruskan ke script."""
+    if app.capturing:
+        if down:
+            if name not in ("escape", "enter", "spacebar"):  # ketiganya dipakai untuk mengoperasikan jendela
+                app.hotkey = name
+            app.capturing = False
+    elif name == app.hotkey:
+        if down:
+            app.toggle()
+    else:
+        return False
+    return True
+
+
 def on_mouse(app, flags):
     for bit, number, event_number in RAW:
         for down in (True, False):
             if flags & (bit if down else bit << 1):
                 (mouse_down.add if down else mouse_down.discard)(number)
+                if event_number in MOUSE_HOTKEYS and is_hotkey(app, MOUSE_HOTKEYS[event_number], down):
+                    continue
                 if app.macro and app.macro.is_alive() and (event_number != 1 or app.macro.primary):
                     name = "MOUSE_BUTTON_PRESSED" if down else "MOUSE_BUTTON_RELEASED"
                     app.macro.events.put((name, event_number, "mouse"))
@@ -431,15 +449,7 @@ def on_key(app, code, down, human):
     if not human or code not in KEY_NAME:
         return
     name = KEY_NAME[code]
-    if app.capturing:
-        if down:
-            if name not in ("escape", "enter", "spacebar"):  # ketiganya dipakai untuk mengoperasikan jendela
-                app.hotkey = name
-            app.capturing = False
-    elif name == app.hotkey:
-        if down:
-            app.toggle()
-    elif app.macro and app.macro.is_alive():
+    if not is_hotkey(app, name, down) and app.macro and app.macro.is_alive():
         app.macro.events.put(("KEY_PRESSED" if down else "KEY_RELEASED", name, "kb"))
 
 

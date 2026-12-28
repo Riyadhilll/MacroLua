@@ -11,7 +11,7 @@ Aplikasi Windows untuk menjalankan macro mouse dan keyboard dari script Lua. Nam
 
 1. Download dan buka `MacroLua.exe`.
 2. Klik **Pilih file .lua**. Kalau belum punya script, coba [`contoh.lua`](contoh.lua), atau buat sendiri lewat **Buat Script Baru**.
-3. Tekan **F8** untuk start, dan F8 lagi untuk stop. F8 juga berfungsi saat aplikasi lain sedang dibuka, dan bisa diganti di **Pengaturan**.
+3. Tekan **F8** untuk start, dan F8 lagi untuk stop. F8 juga berfungsi saat aplikasi lain sedang dibuka, dan bisa diganti di **Pengaturan** ke tombol keyboard lain, klik tengah, atau tombol samping mouse.
 
 Kalau aplikasi atau game tujuannya berjalan sebagai administrator, jalankan `MacroLua.exe` sebagai administrator juga.
 
