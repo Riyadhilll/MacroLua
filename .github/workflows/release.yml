@@ -3,7 +3,7 @@ name: Rilis
 on:
   push:
     branches: [main, master]
-    paths: [macro.py, icon.ico, stop.wav, .github/workflows/release.yml]
+    paths: [macro.py, icon.ico, start.wav, stop.wav, .github/workflows/release.yml]
   workflow_dispatch:
 permissions:
   contents: write
@@ -23,7 +23,7 @@ jobs:
         run: |
           sed -i -e "s#^REPO = .*#REPO = \"$GITHUB_REPOSITORY\"#" -e "s#^BUILD = .*#BUILD = $GITHUB_RUN_NUMBER#" macro.py
           echo "VERSI=$(sed -n 's/^VERSION = "\([^"]*\)".*/\1/p' macro.py)" >> "$GITHUB_ENV"
-      - run: pyinstaller --onefile --windowed --name MacroLua --icon icon.ico --add-data icon.ico:. --add-data stop.wav:. --hidden-import lupa.lua51 macro.py
+      - run: pyinstaller --onefile --windowed --name MacroLua --icon icon.ico --add-data icon.ico:. --add-data start.wav:. --add-data stop.wav:. --hidden-import lupa.lua51 macro.py
       - run: gh release create "b$GITHUB_RUN_NUMBER" dist/MacroLua.exe contoh.lua --title "Macro Lua v$VERSI" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
