@@ -8,7 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 from urllib.request import urlopen
 from lupa.lua51 import LuaRuntime, LuaSyntaxError
 
-VERSION = "1"  # nama versi yang dilihat pengguna, ganti di sini sebelum rilis
+VERSION = "1.1"  # nama versi yang dilihat pengguna, ganti di sini sebelum rilis
 # Dua baris ini diisi otomatis oleh .github/workflows/release.yml. BUILD selalu naik, dan dipakai untuk mengecek update.
 REPO = ""
 BUILD = 0
@@ -86,9 +86,13 @@ locks = {VK[k]: u32.GetKeyState(VK[k]) & 1 for k in ("capslock", "numlock", "scr
 
 # Script dari internet hanya boleh memakai API macro: akses file, OS, dan Python ditutup.
 PRELUDE = """
-local check, log, fmt = ..., OutputLogMessage, string.format
+local check, log, fmt, date, memory = ..., OutputLogMessage, string.format, os.date, collectgarbage
 local create, resume, sethook = coroutine.create, coroutine.resume, debug.sethook
-local function guard() check() end  -- supaya loop tanpa Sleep tetap bisa di-stop
+local function guard()  -- dipanggil berkala, supaya loop tanpa Sleep tetap bisa di-stop
+  check()
+  -- bukan max_memory dari lupa: kalau script menelan error-nya, seluruh app ikut mati
+  if memory("count") > 256 * 1024 then error("script memakai memori lebih dari 256 MB", 0) end
+end
 sethook(guard, "", 10000)
 function coroutine.create(f)  -- di Lua 5.1 hook hanya berlaku untuk satu coroutine
   local co = create(f)
@@ -103,14 +107,27 @@ function coroutine.wrap(f)
   local co = coroutine.create(f)
   return function(...) return result(resume(co, ...)) end
 end
+local function finish(ok, ...)
+  if ok then return ... end
+  check()  -- sedang di-stop: teruskan apa adanya
+  error(tostring((...)), 3)  -- 3: tunjuk baris di script yang memanggil fungsi ini
+end
+for name, f in pairs(_G) do
+  if type(f) == "userdata" then _G[name] = function(...) return finish(pcall(f, ...)) end end
+end
 function OutputLogMessage(f, ...)
   local ok, text = pcall(fmt, f, ...)
   if not ok then error("OutputLogMessage: " .. text:gsub("'%?'", "format"), 2) end  -- 2: tunjuk baris di script
   log(text)
 end
 OutputDebugMessage = OutputLogMessage
-os = {date = os.date, time = os.time, clock = os.clock}
-GetDate = os.date
+function GetDate(f, t)  -- format yang tidak dikenal membuat Windows menutup seluruh app
+  if f and tostring(f):gsub("%%#?[aAbBcCdDeFgGhHIjmMnpRrStTuUVwWxXyYzZ%%]", ""):find("%%") then
+    error("format tanggal tidak dikenal: " .. f, 2)
+  end
+  return date(f, t)
+end
+os = {date = GetDate, time = os.time, clock = os.clock}
 python, io, package, require, module, dofile, loadfile, load, loadstring, debug = nil
 """
 
@@ -136,15 +153,22 @@ def clean(saved, defaults):
 
 
 def load_settings():
-    try:
-        saved = json.loads(SETTINGS.read_text("utf-8"))
-    except (OSError, ValueError):
-        saved = {}
+    saved, unread = {}, False
+    for _ in range(10):  # antivirus bisa menguncinya sebentar
+        try:
+            saved, unread = json.loads(SETTINGS.read_text("utf-8")), False
+        except FileNotFoundError:
+            pass
+        except ValueError:
+            unread = True
+        except OSError:
+            unread = True
+            time.sleep(0.1)
+            continue
+        break
     values = clean(saved, DEFAULTS)
     if values["hotkey"] not in (*VK, *MOUSE_HOTKEYS.values()):
         values["hotkey"] = DEFAULTS["hotkey"]
-    if values["path"] and not Path(values["path"]).is_file():
-        values["path"] = ""
     values["profile"] = values["profile"] or DEFAULTS["profile"]
     current = {k: values[k] for k in PROFILE}
     profiles = {name: clean(profile, PROFILE) for name, profile in values["profiles"].items() if name}
@@ -156,7 +180,7 @@ def load_settings():
             name = Path(exe).stem
         if isinstance(name, str) and name in profiles:
             rules[exe] = name
-    return values | {"profiles": profiles, "rules": rules}
+    return values | {"profiles": profiles, "rules": rules, "unread": unread}
 
 
 def cursor():
@@ -434,7 +458,8 @@ def is_hotkey(app, name, down):
     """Tangani tombol start/stop atau calon penggantinya. Tombol seperti ini tidak diteruskan ke script."""
     if app.capturing:
         if down:
-            if name not in ("escape", "enter", "spacebar"):  # ketiganya dipakai untuk mengoperasikan jendela
+            # tombol ini dipakai untuk mengoperasikan jendela dan pindah aplikasi, jadi artinya batal
+            if name not in ("escape", "enter", "spacebar", "alt", "lgui", "rgui"):
                 app.hotkey = name
             app.capturing = False
     elif name == app.hotkey:
@@ -480,7 +505,7 @@ def shake(app):
     swing = drop = 0  # mouse hanya bisa bergerak utuh per piksel, jadi pecahannya ditabung ke putaran berikutnya
     while True:
         time.sleep(0.01)
-        if (app.jitter or app.pull) and triggered(app) and app.running():
+        if (app.jitter or app.pull) and triggered(app) and app.running() and not over_app():
             swing, drop = swing + app.jitter, drop + app.pull
             size, down = round(swing), round(drop)
             swing, drop = swing - size, drop - down
@@ -682,11 +707,11 @@ class Button(Control):
 
 
 class Slider(Control):
-    """0 sampai top dalam langkah sebesar step. Klik, seret, putar roda mouse, atau pakai tombol panah."""
+    """0 sampai 20 dalam langkah sebesar step. Klik, seret, putar roda mouse, atau pakai tombol panah."""
 
-    def __init__(self, parent, value, command, step, top=20):
+    def __init__(self, parent, value, command, step):
         super().__init__(parent, "200p", "24p")
-        self.command, self.step, self.count = command, step, round(top / step)
+        self.command, self.step, self.count = command, step, round(20 / step)
         self.value = round(value / step)  # dihitung dalam langkah, supaya tidak ada sisa pembulatan
         (w, h), self.start = self.size, self.size[1] / 2
         self.length = w - h
@@ -983,6 +1008,7 @@ class Settings(tk.Toplevel):
         self.draw_rules()
         self.sync()
         self.protocol("WM_DELETE_WINDOW", self.close)
+        self.bind("<FocusOut>", lambda _: self.capture(False))  # ketikan di aplikasi lain bukan tombol baru
         self.bind("<Escape>", lambda _: self.waiting or self.close())  # saat menunggu tombol, Escape hanya membatalkan
         dark_title(self)
         self.deiconify()
@@ -999,8 +1025,8 @@ class Settings(tk.Toplevel):
         switch.grid(row=row, column=2, pady=(gap, 0))
         self.switches.append((name, switch, state))
 
-    def capture(self):
-        self.app.capturing = True
+    def capture(self, on=True):
+        self.app.capturing = on
 
     def sync(self):  # tombol ditangkap di thread listen, dan profil bisa berganti sendiri saat jendela ini terbuka
         self.waiting = self.app.capturing
@@ -1061,7 +1087,7 @@ class App(tk.Tk):
         self.__dict__.update(load_settings())  # semua nama di PROFILE dan DEFAULTS
         self.macro = self.shown = self.editor = self.settings = self.sink = None
         self.capturing = self.hidden = self.reveal = False
-        self.saved = self.active = ""  # pengaturan yang sudah tersimpan, exe yang sedang aktif
+        self.saved = self.active = self.trouble = ""  # pengaturan yang tersimpan, exe yang aktif, gagal simpan terakhir
         self.updating = self.restart = False
         self.newest, self.instance, self.sliders = (BUILD, ""), None, {}
         self.lines = collections.deque(maxlen=300)
@@ -1209,22 +1235,17 @@ class App(tk.Tk):
             self.restart_macro()
 
     def new_script(self):
-        if self.create("script.lua", TEMPLATE):
-            self.edit()
-
-    def create(self, name, text):
-        """Simpan text sebagai file .lua baru lalu pilih file itu. False kalau batal atau gagal."""
-        path = filedialog.asksaveasfilename(parent=self, initialfile=name, defaultextension=".lua",
+        path = filedialog.asksaveasfilename(parent=self, initialfile="script.lua", defaultextension=".lua",
                                             filetypes=[("Script Lua", "*.lua")])
         if not path or (self.editor and not self.editor.close()):  # editor bisa memegang isi lama file yang ditimpa
-            return False
+            return
         try:
-            Path(path).write_text(text, "utf-8")
+            Path(path).write_text(TEMPLATE, "utf-8")
         except OSError as e:
             self.lines.append(f"Error: {e}")
-            return False
+            return
         self.select(path)
-        return True
+        self.edit()
 
     def open_settings(self):
         if self.settings:
@@ -1270,7 +1291,8 @@ class App(tk.Tk):
         if name:
             self.profiles = {name if key == old else key: value for key, value in self.profiles.items()}
             self.rules = {exe: name if target == old else target for exe, target in self.rules.items()}
-            self.profile = name
+            if self.profile == old:  # selama ditanya namanya, profil bisa berganti sendiri
+                self.profile = name
             if self.settings:
                 self.settings.draw_rules()
 
@@ -1287,14 +1309,21 @@ class App(tk.Tk):
         self.profiles[self.profile] = {name: getattr(self, name) for name in PROFILE}
         text = json.dumps({name: getattr(self, name) for name in DEFAULTS}, indent=2)
         if text != self.saved:
-            self.saved = text
             try:
                 SETTINGS.parent.mkdir(parents=True, exist_ok=True)
                 draft = SETTINGS.with_suffix(".tmp")
                 draft.write_text(text, "utf-8")
+                if self.unread:  # isinya tidak terbaca saat app dibuka, jadi jangan sampai tertimpa
+                    with contextlib.suppress(FileNotFoundError):
+                        SETTINGS.replace(SETTINGS.with_suffix(".bak"))
+                        self.lines.append("Peringatan: pengaturan lama tidak terbaca, disimpan sebagai settings.bak.")
+                    self.unread = False
                 draft.replace(SETTINGS)
-            except OSError as e:
-                self.lines.append(f"Error: pengaturan gagal disimpan ({e})")
+                self.saved, self.trouble = text, ""
+            except OSError as e:  # dicoba lagi tiap tick() dan saat ditutup, tapi cukup dilaporkan sekali
+                if str(e) != self.trouble:
+                    self.trouble = str(e)
+                    self.lines.append(f"Error: pengaturan gagal disimpan ({e})")
 
     def tick(self):
         """Dua kali per detik: simpan pengaturan yang berubah, dan ganti profil sesuai aplikasi yang aktif."""
