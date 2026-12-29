@@ -103,7 +103,11 @@ function coroutine.wrap(f)
   local co = coroutine.create(f)
   return function(...) return result(resume(co, ...)) end
 end
-function OutputLogMessage(f, ...) log(fmt(f, ...)) end
+function OutputLogMessage(f, ...)
+  local ok, text = pcall(fmt, f, ...)
+  if not ok then error("OutputLogMessage: " .. text:gsub("'%?'", "format"), 2) end  -- 2: tunjuk baris di script
+  log(text)
+end
 OutputDebugMessage = OutputLogMessage
 os = {date = os.date, time = os.time, clock = os.clock}
 GetDate = os.date
@@ -206,6 +210,7 @@ class Macro(threading.Thread):
         super().__init__(daemon=True)
         self.path, self.log, self.t0 = path, log, time.perf_counter()
         self.stop, self.events, self.held, self.primary = threading.Event(), queue.SimpleQueue(), set(), False
+        self.keyboard = False  # script G HUB tidak mengenal event keyboard, dan arg berupa teks bisa membuatnya error
         self.mode = 1  # M1-M3, seperti tombol M di keyboard Logitech
         self.grace, self.failed = 0, False  # grace: batas waktu PROFILE_DEACTIVATED setelah Stop
 
@@ -293,6 +298,7 @@ class Macro(threading.Thread):
             name = Path(self.path).name if self.path else "tanpa script"
             source = (Path(self.path).read_text("utf-8-sig", errors="replace") if self.path
                       else "function OnEvent() end")  # tetap berjalan supaya jitter dan tarikan aktif
+            self.keyboard = "KEY_" in source
             found = problem(source)
             if found and found[2]:
                 raise ValueError(f"{name} baris {found[0]}: {found[1]}")
@@ -460,7 +466,7 @@ def on_key(app, code, down, human):
     if not human or code not in KEY_NAME:
         return
     name = KEY_NAME[code]
-    if not is_hotkey(app, name, down) and app.macro and app.macro.is_alive():
+    if not is_hotkey(app, name, down) and app.macro and app.macro.is_alive() and app.macro.keyboard:
         app.macro.events.put(("KEY_PRESSED" if down else "KEY_RELEASED", name, "kb"))
 
 

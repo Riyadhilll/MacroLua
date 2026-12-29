@@ -78,7 +78,7 @@ Klik kiri baru masuk ke `OnEvent` setelah script memanggil `EnablePrimaryMouseBu
 - **Keyboard**: `PressKey`, `ReleaseKey`, `PressAndReleaseKey`, `IsModifierPressed`, `IsKeyLockOn`
 - **Lainnya**: `Sleep`, `GetRunningTime`, `GetDate`, `OutputLogMessage`, `OutputDebugMessage`, `ClearLog`, `EnablePrimaryMouseButtonEvents`, `SetMKeyState`, `GetMKeyState`
 
-Event yang tersedia: `MOUSE_BUTTON_PRESSED`, `MOUSE_BUTTON_RELEASED`, `PROFILE_ACTIVATED`, `PROFILE_DEACTIVATED`, `M_PRESSED` dan `M_RELEASED` setelah `SetMKeyState` dipanggil, serta `KEY_PRESSED` dan `KEY_RELEASED` dengan `arg` nama tombol, misalnya `"f6"`. Dua event terakhir tidak ada di G HUB.
+Event yang tersedia: `MOUSE_BUTTON_PRESSED`, `MOUSE_BUTTON_RELEASED`, `PROFILE_ACTIVATED`, `PROFILE_DEACTIVATED`, `M_PRESSED` dan `M_RELEASED` setelah `SetMKeyState` dipanggil, serta `KEY_PRESSED` dan `KEY_RELEASED` dengan `arg` nama tombol, misalnya `"f6"`. Dua event terakhir tidak ada di G HUB, dan hanya dikirim ke script yang menyebut namanya.
 
 Belum didukung: `PlayMacro`, tombol M dan tombol G di keyboard Logitech, dan pengaturan DPI.
 
