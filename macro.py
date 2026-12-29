@@ -206,6 +206,7 @@ class Macro(threading.Thread):
         super().__init__(daemon=True)
         self.path, self.log, self.t0 = path, log, time.perf_counter()
         self.stop, self.events, self.held, self.primary = threading.Event(), queue.SimpleQueue(), set(), False
+        self.mode = 1  # M1-M3, seperti tombol M di keyboard Logitech
         self.grace, self.failed = 0, False  # grace: batas waktu PROFILE_DEACTIVATED setelah Stop
 
     def check(self):
@@ -245,6 +246,14 @@ class Macro(threading.Thread):
         self.check()
         u32.mouse_event(flags, round(x), round(y), 0, 0)
 
+    def set_mode(self, n, family=None):
+        self.check()
+        if n not in (1, 2, 3):
+            raise ValueError(f"mode M harus 1-3, bukan {n}")
+        self.mode = n
+        for event in ("M_PRESSED", "M_RELEASED"):  # di G HUB, script tahu modenya sudah berganti dari event ini
+            self.events.put((event, n, family or "kb"))
+
     def api(self):
         return dict(
             Sleep=self.sleep,
@@ -262,6 +271,8 @@ class Macro(threading.Thread):
             IsModifierPressed=lambda k: u32.GetAsyncKeyState(vk(k)) < 0,
             IsKeyLockOn=lambda k: bool(locks[vk(k)]),
             EnablePrimaryMouseButtonEvents=lambda on: setattr(self, "primary", bool(on)),
+            GetMKeyState=lambda family=None: self.mode,
+            SetMKeyState=self.set_mode,
             GetRunningTime=lambda: int((time.perf_counter() - self.t0) * 1000),
             OutputLogMessage=self.log,
             ClearLog=lambda: self.log(None),

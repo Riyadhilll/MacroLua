@@ -76,11 +76,11 @@ Klik kiri baru masuk ke `OnEvent` setelah script memanggil `EnablePrimaryMouseBu
 
 - **Mouse**: `PressMouseButton`, `ReleaseMouseButton`, `PressAndReleaseMouseButton`, `IsMouseButtonPressed`, `MoveMouseRelative`, `MoveMouseTo`, `MoveMouseWheel`, `GetMousePosition`
 - **Keyboard**: `PressKey`, `ReleaseKey`, `PressAndReleaseKey`, `IsModifierPressed`, `IsKeyLockOn`
-- **Lainnya**: `Sleep`, `GetRunningTime`, `GetDate`, `OutputLogMessage`, `OutputDebugMessage`, `ClearLog`, `EnablePrimaryMouseButtonEvents`
+- **Lainnya**: `Sleep`, `GetRunningTime`, `GetDate`, `OutputLogMessage`, `OutputDebugMessage`, `ClearLog`, `EnablePrimaryMouseButtonEvents`, `SetMKeyState`, `GetMKeyState`
 
-Event yang tersedia: `MOUSE_BUTTON_PRESSED`, `MOUSE_BUTTON_RELEASED`, `PROFILE_ACTIVATED`, `PROFILE_DEACTIVATED`, serta `KEY_PRESSED` dan `KEY_RELEASED` dengan `arg` nama tombol, misalnya `"f6"`. Dua event terakhir tidak ada di G HUB.
+Event yang tersedia: `MOUSE_BUTTON_PRESSED`, `MOUSE_BUTTON_RELEASED`, `PROFILE_ACTIVATED`, `PROFILE_DEACTIVATED`, `M_PRESSED` dan `M_RELEASED` setelah `SetMKeyState` dipanggil, serta `KEY_PRESSED` dan `KEY_RELEASED` dengan `arg` nama tombol, misalnya `"f6"`. Dua event terakhir tidak ada di G HUB.
 
-Belum didukung: `PlayMacro`, tombol M, tombol G, dan pengaturan DPI.
+Belum didukung: `PlayMacro`, tombol M dan tombol G di keyboard Logitech, dan pengaturan DPI.
 
 ## Risiko
 
